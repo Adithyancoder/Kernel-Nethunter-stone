@@ -725,9 +725,17 @@ struct wireless_dev *__wlan_hdd_add_virtual_intf(struct wiphy *wiphy,
 	if (ret)
 		return ERR_PTR(ret);
 
-	if (policy_mgr_is_sta_mon_concurrency(hdd_ctx->psoc))
-		return ERR_PTR(-EINVAL);
-
+	/*
+	 * Do not reject VIF creation just because a STA + monitor pair is
+	 * already up. Creating a VIF only allocates a netdev/adapter; the
+	 * per-type limits are still enforced where the resource is really
+	 * consumed: policy_mgr_check_mon_concurrency() for monitor VIFs,
+	 * hdd_open_adapter() (WLAN_MAX_VDEVS, STA vdev count), the vdev
+	 * sync pool, and the vdev create/start path (firmware).
+	 *
+	 * Packet-capture monitor is a different feature that owns the
+	 * STA + monitor pair, so keep rejecting while it is active.
+	 */
 	if (wlan_hdd_is_mon_concurrency())
 		return ERR_PTR(-EINVAL);
 
@@ -769,12 +777,9 @@ struct wireless_dev *__wlan_hdd_add_virtual_intf(struct wiphy *wiphy,
 
 	adapter = NULL;
 	if (type == NL80211_IFTYPE_MONITOR) {
-		if (ucfg_mlme_is_sta_mon_conc_supported(hdd_ctx->psoc) ||
-		    ucfg_pkt_capture_get_mode(hdd_ctx->psoc) !=
-						PACKET_CAPTURE_MODE_DISABLE) {
-			ret = wlan_hdd_add_monitor_check(hdd_ctx,
-							 &adapter, name, true,
-							 name_assign_type);
+		ret = wlan_hdd_add_monitor_check(hdd_ctx,
+						 &adapter, name, true,
+						 name_assign_type);
 			if (ret)
 				return ERR_PTR(-EINVAL);
 
@@ -782,10 +787,6 @@ struct wireless_dev *__wlan_hdd_add_virtual_intf(struct wiphy *wiphy,
 				hdd_exit();
 				return adapter->dev->ieee80211_ptr;
 			}
-		} else {
-			hdd_err("Adding monitor interface not supported");
-			return ERR_PTR(-EINVAL);
-		}
 	}
 
 	adapter = NULL;
@@ -984,8 +985,11 @@ int wlan_hdd_del_virtual_intf(struct wiphy *wiphy, struct wireless_dev *wdev)
 	int errno;
 	struct osif_vdev_sync *vdev_sync;
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(wdev->netdev);
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	bool is_monitor;
 
 	adapter->delete_in_progress = true;
+	is_monitor = (adapter->device_mode == QDF_MONITOR_MODE);
 	errno = osif_vdev_sync_trans_start_wait(wdev->netdev, &vdev_sync);
 	if (errno)
 		return errno;
@@ -998,6 +1002,17 @@ int wlan_hdd_del_virtual_intf(struct wiphy *wiphy, struct wireless_dev *wdev)
 	osif_vdev_sync_trans_stop(vdev_sync);
 	osif_vdev_sync_destroy(vdev_sync);
 
+	if (!errno && is_monitor && hdd_ctx) {
+		struct hdd_adapter *sta_adapter =
+			hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
+
+		if (sta_adapter && hdd_ctx->disconnect_for_sta_mon_conc) {
+			hdd_ctx->disconnect_for_sta_mon_conc = false;
+			hdd_debug("Monitor VIF deleted, triggering STA reconnect");
+			wlan_hdd_cfg80211_indicate_disconnect(sta_adapter,
+				true, REASON_UNSPEC_FAILURE, NULL, 0);
+		}
+	}
 	return errno;
 }
 
