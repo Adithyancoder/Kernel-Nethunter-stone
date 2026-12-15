@@ -5244,7 +5244,6 @@ int wlan_hdd_cfg80211_start_bss(struct hdd_adapter *adapter,
 	bool deliver_start_evt = true;
 	struct s_ext_cap *p_ext_cap;
 	enum reg_phymode reg_phy_mode, updated_phy_mode;
-	bool dfs_master_capable;
 
 	hdd_enter();
 
@@ -5252,11 +5251,8 @@ int wlan_hdd_cfg80211_start_bss(struct hdd_adapter *adapter,
 	if (ret != 0)
 		return ret;
 
-	/*
-	 * STA + monitor no longer blocks SAP start here. The SAP vdev is
-	 * created and started through the normal policy manager / firmware
-	 * path, which rejects the request if the target cannot host it.
-	 */
+	if (policy_mgr_is_sta_mon_concurrency(hdd_ctx->psoc))
+		return -EINVAL;
 
 	ucfg_mlme_get_sap_force_11n_for_11ac(hdd_ctx->psoc,
 					     &sap_force_11n_for_11ac);
@@ -5789,24 +5785,6 @@ int wlan_hdd_cfg80211_start_bss(struct hdd_adapter *adapter,
 			config->ch_width_orig = CH_WIDTH_40MHZ;
 		else
 			config->ch_width_orig = CH_WIDTH_20MHZ;
-	}
-
-	status = ucfg_mlme_get_dfs_master_capability(hdd_ctx->psoc,
-						     &dfs_master_capable);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_err("Failed to get dfs master capable");
-		ret = -EINVAL;
-		goto error;
-	}
-
-	if (!dfs_master_capable &&
-	    policy_mgr_is_bonded_chan_dfs(hdd_ctx->psoc,
-					  config->ch_width_orig,
-					  config->ch_params.mhz_freq_seg1,
-					  config->chan_freq)) {
-		hdd_err("Failed to bringup SAP; Atleast one bonded channel is DFS");
-		ret = -EINVAL;
-		goto error;
 	}
 
 	if (wlan_hdd_setup_driver_overrides(adapter)) {
@@ -6865,8 +6843,7 @@ static int __wlan_hdd_cfg80211_start_ap(struct wiphy *wiphy,
 			goto err_start_bss;
 		}
 
-		if (wdev->chandef.chan &&
-		    wdev->chandef.chan->center_freq !=
+		if (wdev->chandef.chan->center_freq !=
 				params->chandef.chan->center_freq)
 			params->chandef = wdev->chandef;
 		/*

@@ -104,7 +104,6 @@
 #include "wma_coex.h"
 #include "wma_twt.h"
 #include "target_if_vdev_mgr_rx_ops.h"
-#include "wma_frame_inject.h"
 #include "wlan_tdls_cfg_api.h"
 #include "wlan_policy_mgr_i.h"
 #include "target_if_psoc_timer_tx_ops.h"
@@ -240,7 +239,7 @@ static uint32_t wma_get_number_of_tids_supported(uint8_t no_of_peers_supported,
 static uint32_t wma_get_number_of_tids_supported(uint8_t no_of_peers_supported,
 						 uint8_t num_vdevs)
 {
-	return 2 * (no_of_peers_supported + num_vdevs + 2);
+	return (8 * no_of_peers_supported + num_vdevs + 2);
 }
 #endif
 
@@ -3429,8 +3428,6 @@ QDF_STATUS wma_open(struct wlan_objmgr_psoc *psoc,
 					"wlan_fw_rsp_wakelock");
 	qdf_runtime_lock_init(&wma_handle->wmi_cmd_rsp_runtime_lock);
 	qdf_runtime_lock_init(&wma_handle->sap_prevent_runtime_pm_lock);
-	qdf_runtime_lock_init(&wma_handle->roam_sync_runtime_lock);
-	wma_handle->is_roam_lock_acquired = false;
 
 	/* Register peer assoc conf event handler */
 	wmi_unified_register_event_handler(wma_handle->wmi_handle,
@@ -3534,15 +3531,6 @@ QDF_STATUS wma_open(struct wlan_objmgr_psoc *psoc,
 	wma_register_wlm_stats_events(wma_handle);
 	wma_register_mws_coex_events(wma_handle);
 	wma_trace_init();
-
-	/* Initialize frame injection queue */
-	qdf_status = wma_init_injection_queue(wma_handle);
-	if (qdf_status != QDF_STATUS_SUCCESS) {
-		wma_err("%s: Failed to initialize injection queue: %d",
-			 __func__, qdf_status);
-		/* Continue initialization - injection queue failure is not fatal */
-	}
-
 	return QDF_STATUS_SUCCESS;
 
 err_dbglog_init:
@@ -3550,7 +3538,6 @@ err_dbglog_init:
 	qdf_runtime_lock_deinit(&wma_handle->sap_prevent_runtime_pm_lock);
 	qdf_runtime_lock_deinit(&wma_handle->wmi_cmd_rsp_runtime_lock);
 	qdf_spinlock_destroy(&wma_handle->wma_hold_req_q_lock);
-	qdf_runtime_lock_deinit(&wma_handle->roam_sync_runtime_lock);
 err_event_init:
 	wmi_unified_unregister_event_handler(wma_handle->wmi_handle,
 					     wmi_debug_print_event_id);
@@ -4605,7 +4592,6 @@ QDF_STATUS wma_close(void)
 	qdf_wake_lock_destroy(&wma_handle->wmi_cmd_rsp_wake_lock);
 	qdf_runtime_lock_deinit(&wma_handle->sap_prevent_runtime_pm_lock);
 	qdf_runtime_lock_deinit(&wma_handle->wmi_cmd_rsp_runtime_lock);
-	qdf_runtime_lock_deinit(&wma_handle->roam_sync_runtime_lock);
 	qdf_spinlock_destroy(&wma_handle->wma_hold_req_q_lock);
 
 	if (wma_handle->pGetRssiReq) {
@@ -4626,13 +4612,6 @@ QDF_STATUS wma_close(void)
 	pmo_unregister_is_device_in_low_pwr_mode(wma_handle->psoc);
 	pmo_unregister_get_pause_bitmap(wma_handle->psoc);
 	pmo_unregister_pause_bitmap_notifier(wma_handle->psoc);
-
-	/* Deinitialize frame injection queue */
-	qdf_status = wma_deinit_injection_queue(wma_handle);
-	if (qdf_status != QDF_STATUS_SUCCESS) {
-		wma_err("%s: Failed to deinitialize injection queue: %d",
-			 __func__, qdf_status);
-	}
 
 	tgt_psoc_info = wlan_psoc_get_tgt_if_handle(wma_handle->psoc);
 	init_deinit_free_num_units(wma_handle->psoc, tgt_psoc_info);

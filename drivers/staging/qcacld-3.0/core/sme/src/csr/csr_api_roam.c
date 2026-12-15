@@ -3978,8 +3978,8 @@ QDF_STATUS csr_roam_prepare_bss_config(struct mac_context *mac,
 	if (((pBssConfig->uCfgDot11Mode == eCSR_CFG_DOT11_MODE_11N)
 	    || (pBssConfig->uCfgDot11Mode == eCSR_CFG_DOT11_MODE_11AC))
 		&& ((pBssConfig->qosType != eCSR_MEDIUM_ACCESS_WMM_eDCF_DSCP)
-		    || (pBssConfig->qosType != eCSR_MEDIUM_ACCESS_11e_HCF)
-		    || (pBssConfig->qosType != eCSR_MEDIUM_ACCESS_11e_eDCF))) {
+		    && (pBssConfig->qosType != eCSR_MEDIUM_ACCESS_11e_HCF)
+		    && (pBssConfig->qosType != eCSR_MEDIUM_ACCESS_11e_eDCF))) {
 		/* Joining BSS is 11n capable and WMM is disabled on AP. */
 		/* Assume all HT AP's are QOS AP's and enable WMM */
 		pBssConfig->qosType = eCSR_MEDIUM_ACCESS_WMM_eDCF_DSCP;
@@ -10165,6 +10165,9 @@ void csr_roam_joined_state_msg_processor(struct mac_context *mac, void *msg_buf)
 							(struct qdf_mac_addr *)
 							   pUpperLayerAssocCnf->
 							   bssId, &sessionId);
+		if (!QDF_IS_STATUS_SUCCESS(status))
+			return;
+
 		pSession = CSR_GET_SESSION(mac, sessionId);
 
 		if (!pSession) {
@@ -16536,10 +16539,6 @@ void csr_get_vdev_type_nss(enum QDF_OPMODE dev_mode, uint8_t *nss_2g,
 		*nss_2g = mac_ctx->vdev_type_nss_2g.sta;
 		*nss_5g = mac_ctx->vdev_type_nss_5g.sta;
 		break;
-	case QDF_MONITOR_MODE:
-		*nss_2g = mac_ctx->vdev_type_nss_2g.sta;
-		*nss_5g = mac_ctx->vdev_type_nss_5g.sta;
-		break;
 	case QDF_SAP_MODE:
 		*nss_2g = mac_ctx->vdev_type_nss_2g.sap;
 		*nss_5g = mac_ctx->vdev_type_nss_5g.sap;
@@ -21465,15 +21464,12 @@ csr_process_roam_sync_callback(struct mac_context *mac_ctx,
 			mac_ctx->psoc);
 		mac_ctx->sme.set_connection_info_cb(false);
 
-		if (roam_synch_data->pmk_len) {
-			mlme_debug("Received pmk in roam sync. Length: %d",
-				   roam_synch_data->pmk_len);
+		if (roam_synch_data->pmk_len)
 			csr_check_and_set_sae_single_pmk_cap(
 						mac_ctx, session,
 						session_id,
 						roam_synch_data->pmk,
 						roam_synch_data->pmk_len);
-		}
 
 		if (ucfg_pkt_capture_get_pktcap_mode(mac_ctx->psoc))
 			ucfg_pkt_capture_record_channel(vdev);

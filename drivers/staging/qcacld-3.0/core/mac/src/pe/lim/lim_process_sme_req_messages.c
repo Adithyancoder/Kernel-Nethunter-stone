@@ -1604,14 +1604,6 @@ __lim_process_sme_join_req(struct mac_context *mac_ctx, void *msg_buf)
 		session->connected_akm = sme_join_req->akm;
 		session->is_adaptive_11r_connection =
 				sme_join_req->is_adaptive_11r_connection;
-		/* Reset the SPMK global cache for non-SAE connection */
-		if (session->connected_akm != ANI_AKM_TYPE_SAE) {
-			wlan_mlme_set_sae_single_pmk_bss_cap(mac_ctx->psoc,
-							     session->vdev_id,
-							     false);
-			wlan_mlme_clear_sae_single_pmk_info(session->vdev,
-							    NULL);
-		}
 #ifdef FEATURE_WLAN_ESE
 		session->isESEconnection = sme_join_req->isESEconnection;
 #endif
@@ -1840,7 +1832,7 @@ __lim_process_sme_join_req(struct mac_context *mac_ctx, void *msg_buf)
 			session->spectrumMgtEnabled = true;
 
 		session->isOSENConnection = sme_join_req->isOSENConnection;
-		pe_debug("Freq %d width %d freq0 %d freq1 %d, Smps %d: mode %d action %d, nss 1x1 %d vdev_nss %d nss %d cbMode %d dot11mode %d subfer %d subfee %d csn %d is_cisco %d akm %d",
+		pe_debug("Freq %d width %d freq0 %d freq1 %d, Smps %d: mode %d action %d, nss 1x1 %d vdev_nss %d nss %d cbMode %d dot11mode %d subfer %d subfee %d csn %d is_cisco %d",
 			 session->curr_op_freq, session->ch_width,
 			 session->ch_center_freq_seg0,
 			 session->ch_center_freq_seg1,
@@ -1851,7 +1843,7 @@ __lim_process_sme_join_req(struct mac_context *mac_ctx, void *msg_buf)
 			 session->vht_config.su_beam_former,
 			 session->vht_config.su_beam_formee,
 			 session->vht_config.csnof_beamformer_antSup,
-			 session->isCiscoVendorAP, session->connected_akm);
+			 session->isCiscoVendorAP);
 
 		/* Issue LIM_MLM_JOIN_REQ to MLM */
 		status = lim_send_join_req(session, mlm_join_req);
@@ -5652,14 +5644,6 @@ static void lim_process_sme_channel_change_request(struct mac_context *mac_ctx,
 	    session_entry->ch_width == ch_change_req->ch_width) {
 		pe_err("Target channel and mode is same as current channel and mode channel freq %d and mode %d",
 		       session_entry->curr_op_freq, session_entry->ch_width);
-		if (session_entry->bssType == eSIR_MONITOR_MODE) {
-			struct scheduler_msg message = {0};
-			message.type = eWNI_SME_MONITOR_MODE_VDEV_UP;
-			message.bodyval = session_entry->vdev_id;
-			if (QDF_STATUS_SUCCESS != scheduler_post_message(QDF_MODULE_ID_PE, QDF_MODULE_ID_SME, QDF_MODULE_ID_SME, &message)) {
-				pe_err("Failed to post message monitor mode vdev up");
-			}
-		}
 		return;
 	}
 

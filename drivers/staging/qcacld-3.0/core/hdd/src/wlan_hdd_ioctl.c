@@ -27,9 +27,6 @@
 #include "wlan_hdd_trace.h"
 #include "wlan_hdd_ioctl.h"
 #include "wlan_hdd_power.h"
-#ifdef FEATURE_FRAME_INJECTION_SUPPORT
-#include "wlan_hdd_frame_inject.h"
-#endif
 #include "wlan_hdd_regulatory.h"
 #include "wlan_osif_request_manager.h"
 #include "wlan_hdd_driver_ops.h"
@@ -5541,6 +5538,41 @@ static int drv_cmd_set_app2_params(struct hdd_adapter *adapter,
 }
 #endif /* WLAN_FEATURE_EXTWOW_SUPPORT */
 
+#ifdef CFG_SUPPORT_SCAN_EXT_FLAG
+/*
+ * argv: 1 means that force scan on gaming mode
+ */
+static int driver_cmd_set_scan_ext_flag(struct hdd_adapter *adapter,
+				   struct hdd_context *hdd_ctx,
+				   uint8_t *command,
+				   uint8_t command_len,
+				   struct hdd_priv_data *priv_data)
+{
+	int ret = 0;
+	uint8_t *value = command;
+	uint8_t external_flag = 0;
+
+	/* Move pointer to ahead of SetScanExtFlag */
+	value = value + command_len + 1;
+
+	/* Convert the value from ascii to integer */
+	ret = kstrtou8(value, 10, &external_flag);
+	if (ret < 0) {
+		/*
+		 * If the input value is greater than max value of datatype,
+		 * then also kstrtou8 fails
+		 */
+		hdd_err("kstrtou8 failed Input value may be out of range");
+		ret = -EINVAL;
+		return ret;
+	}
+
+	adapter->scan_ext_flag = external_flag;
+	hdd_debug("driver_cmd_set_scan_ext_flag: %d ", adapter->scan_ext_flag);
+	return ret;
+}
+#endif /* CFG_SUPPORT_SCAN_EXT_FLAG */
+
 #ifdef FEATURE_WLAN_TDLS
 /**
  * drv_cmd_tdls_secondary_channel_offset() - secondary tdls off channel offset
@@ -7358,6 +7390,9 @@ static const struct hdd_drv_cmd hdd_drv_cmds[] = {
 	{"RXFILTER-STOP",             drv_cmd_dummy, false},
 	{"BTCOEXSCAN-START",          drv_cmd_dummy, false},
 	{"BTCOEXSCAN-STOP",           drv_cmd_dummy, false},
+#ifdef CFG_SUPPORT_SCAN_EXT_FLAG
+	{"SetScanExtFlag",            driver_cmd_set_scan_ext_flag, true},
+#endif
 };
 
 /**
@@ -7481,6 +7516,7 @@ static int hdd_driver_command(struct hdd_adapter *adapter,
 	/* Make sure the command is NUL-terminated */
 	command[priv_data->total_len] = '\0';
 
+	hdd_debug("%s: %s", adapter->dev->name, command);
 	ret = hdd_drv_cmd_process(adapter, command, priv_data);
 
 exit:
@@ -7593,29 +7629,15 @@ static int __hdd_ioctl(struct net_device *dev, struct ifreq *ifr, int cmd)
 	if (ret)
 		goto exit;
 
-	hdd_info("Received ioctl command: 0x%x", cmd);
-	
 	switch (cmd) {
 	case (SIOCDEVPRIVATE + 1):
-		hdd_info("Processing SIOCDEVPRIVATE+1 ioctl");
 		if (in_compat_syscall())
 			ret = hdd_driver_compat_ioctl(adapter, ifr);
 		else
 			ret = hdd_driver_ioctl(adapter, ifr);
 		break;
-#ifdef FEATURE_FRAME_INJECTION_SUPPORT
-	case SIOCDEVPRIVATE_FRAME_INJECT:
-		hdd_info("Processing frame injection ioctl: 0x%x", cmd);
-		ret = hdd_frame_inject_ioctl(dev, ifr, cmd);
-		break;
-#else
-	case SIOCDEVPRIVATE_FRAME_INJECT:
-		hdd_warn("Frame injection not compiled in");
-		ret = -EOPNOTSUPP;
-		break;
-#endif
 	default:
-		hdd_warn("unknown ioctl 0x%x", cmd);
+		hdd_warn("unknown ioctl %d", cmd);
 		ret = -EINVAL;
 		break;
 	}
@@ -7650,3 +7672,4 @@ int hdd_ioctl(struct net_device *net_dev, struct ifreq *ifr, int cmd)
 
 	return errno;
 }
+

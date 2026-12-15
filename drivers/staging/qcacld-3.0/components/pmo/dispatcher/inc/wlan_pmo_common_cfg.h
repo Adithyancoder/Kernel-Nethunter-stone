@@ -151,7 +151,7 @@
 	"gEnableDynamicDTIM", \
 	0, \
 	10, \
-	3, \
+	0, \
 	CFG_VALUE_OR_DEFAULT, \
 	"Enable Dynamic DTIM")
 
@@ -182,7 +182,7 @@
 	"gEnableModulatedDTIM", \
 	0, \
 	5, \
-	3, \
+	0, \
 	CFG_VALUE_OR_DEFAULT, \
 	"Enable/disable modulated DTIM feature")
 
@@ -262,7 +262,7 @@
  */
 #define CFG_PMO_MOD_DTIM_ON_SYS_SUSPEND CFG_INI_BOOL( \
 	"enable_mod_dtim_on_system_suspend", \
-	1, \
+	0, \
 	"Modulated DTIM on System suspend wow")
 
 /*

@@ -3793,16 +3793,14 @@ char *mlme_get_roam_status_str(uint32_t roam_status)
 char *mlme_get_roam_scan_type_str(uint32_t roam_scan_type)
 {
 	switch (roam_scan_type) {
-	case ROAM_STATS_SCAN_TYPE_PARTIAL:
+	case 0:
 		return "PARTIAL";
-	case ROAM_STATS_SCAN_TYPE_FULL:
+	case 1:
 		return "FULL";
-	case ROAM_STATS_SCAN_TYPE_NO_SCAN:
+	case 2:
 		return "NO SCAN";
-	case ROAM_STATS_SCAN_TYPE_HIGHER_BAND_5GHZ_6GHZ:
-		return "Higher Band: 5 GHz + 6 GHz";
-	case ROAM_STATS_SCAN_TYPE_HIGHER_BAND_6GHZ:
-		return "Higher Band : 6 GHz";
+	case 3:
+		return "Higher Band";
 	default:
 		return "UNKNOWN";
 	}

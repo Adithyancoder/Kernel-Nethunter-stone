@@ -211,24 +211,6 @@ policy_mgr_get_sta_sap_scc_on_dfs_chnl(struct wlan_objmgr_psoc *psoc,
 				       uint8_t *sta_sap_scc_on_dfs_chnl);
 
 /**
- * policy_mgr_is_bonded_chan_dfs() - check whether the given bonded
- * channel configuration falls under DFS
- * @psoc: pointer to psoc
- * @ch_width: channel width of the operating channel
- * @mhz_freq_seg1: center frequency of segment 1; used for 80+80 MHz
- * @chan_freq: primary/operating channel frequency in MHz
- *
- * This API checks whether the given channel or bonded channel span
- * includes DFS, based on the channel width and frequency segments.
- *
- * Return: true if the given bonded channel is DFS, else false.
- */
-bool
-policy_mgr_is_bonded_chan_dfs(struct wlan_objmgr_psoc *psoc,
-			      enum phy_ch_width ch_width,
-			      qdf_freq_t mhz_freq_seg1,
-			      uint32_t chan_freq);
-/**
  * policy_mgr_get_dfs_master_dynamic_enabled() - support dfs master or not
  * on AP interafce when STA+SAP(GO) concurrency
  * @psoc: pointer to psoc
@@ -534,25 +516,6 @@ bool policy_mgr_is_chnl_in_diff_band(struct wlan_objmgr_psoc *psoc,
  */
 bool policy_mgr_check_for_session_conc(struct wlan_objmgr_psoc *psoc,
 				       uint8_t session_id, uint32_t ch_freq);
-
-/**
- * policy_mgr_is_hw_mode_change_required_for_channel_switch() - Check if HW mode change is needed for channel switch
- * @psoc: PSOC object pointer
- * @vdev_id: VDEV identifier
- * @chan_freq: Channel frequency to switch to
- * @reason: Reason for mode change request
- *
- * This function checks whether a hardware mode change is required when switching
- * to the specified channel on the given vdev. It avoids unnecessary transitions,
- * especially useful when operating in monitor mode.
- *
- * Return: true if HW mode change is needed, false otherwise.
- */
-bool policy_mgr_is_hw_mode_change_required_for_channel_switch(
-	struct wlan_objmgr_psoc *psoc,
-	uint8_t vdev_id,
-	uint32_t chan_freq,
-	uint32_t reason);
 
 /**
  * policy_mgr_handle_conc_multiport() - to handle multiport concurrency

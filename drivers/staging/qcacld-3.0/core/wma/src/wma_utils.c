@@ -699,25 +699,28 @@ int wma_stats_ext_event_handler(void *handle, uint8_t *event_buf,
 	struct cdp_txrx_ext_stats ext_stats = {0};
 	struct cdp_soc_t *soc_hdl = cds_get_context(QDF_MODULE_ID_SOC);
 
-	wma_debug("Posting stats ext event to SME");
+	pr_info("%s: Posting stats ext event to SME", __func__);
 
 	param_buf = (WMI_STATS_EXT_EVENTID_param_tlvs *)event_buf;
 	if (!param_buf) {
-		wma_err("Invalid stats ext event buf");
+		pr_err("%s: Invalid stats ext event buf", __func__);
 		return -EINVAL;
 	}
 
 	stats_ext_info = param_buf->fixed_param;
 
 	alloc_len = sizeof(tSirStatsExtEvent);
+	pr_info("%s: %d: alloc_len: %u", __func__, __LINE__, alloc_len);
 	alloc_len += stats_ext_info->data_len;
+	pr_info("%s: %d: alloc_len: %u", __func__, __LINE__, alloc_len);
 	alloc_len += sizeof(struct cdp_txrx_ext_stats);
+	pr_info("%s: %d: alloc_len: %u", __func__, __LINE__, alloc_len);
 
 	if (stats_ext_info->data_len > (WMI_SVC_MSG_MAX_SIZE -
 	    WMI_TLV_HDR_SIZE - sizeof(*stats_ext_info)) ||
 	    stats_ext_info->data_len > param_buf->num_data) {
-		wma_err("Excess data_len:%d, num_data:%d",
-			stats_ext_info->data_len, param_buf->num_data);
+		pr_err("%s: Excess data_len:%d, num_data:%d",
+			__func__, stats_ext_info->data_len, param_buf->num_data);
 		return -EINVAL;
 	}
 	stats_ext_event = qdf_mem_malloc(alloc_len);
@@ -728,10 +731,17 @@ int wma_stats_ext_event_handler(void *handle, uint8_t *event_buf,
 
 	stats_ext_event->vdev_id = stats_ext_info->vdev_id;
 	stats_ext_event->event_data_len = stats_ext_info->data_len;
+	pr_info("%s: %d: memcpy %px %px len %d", __func__, __LINE__,
+		stats_ext_event->event_data, buf_ptr,
+		stats_ext_event->event_data_len);
 	qdf_mem_copy(stats_ext_event->event_data,
 		     buf_ptr, stats_ext_event->event_data_len);
 
 	cdp_txrx_ext_stats_request(soc_hdl, OL_TXRX_PDEV_ID, &ext_stats);
+	pr_info("%s: %d: memcpy %px %px len %d", __func__, __LINE__,
+		stats_ext_event->event_data +
+		stats_ext_event->event_data_len, &ext_stats,
+		sizeof(struct cdp_txrx_ext_stats));
 	qdf_mem_copy(stats_ext_event->event_data +
 		     stats_ext_event->event_data_len,
 		     &ext_stats, sizeof(struct cdp_txrx_ext_stats));
@@ -750,7 +760,7 @@ int wma_stats_ext_event_handler(void *handle, uint8_t *event_buf,
 		return -EFAULT;
 	}
 
-	wma_debug("stats ext event Posted to SME");
+	pr_info("%s: stats ext event Posted to SME", __func__);
 	return 0;
 }
 #else
@@ -1359,15 +1369,6 @@ wma_fill_rx_stats(struct sir_wifi_ll_ext_stats *ll_stats,
 	if (!wmi_peer_rx || !wmi_rx || !peer_stats) {
 		wma_err("Invalid arg, peer_rx %pK, wmi_rx %pK stats %pK",
 			 wmi_peer_rx, wmi_rx, peer_stats);
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	/* Check if num_rx_stats is sufficient to avoid buffer overflow */
-	if (param_buf->num_rx_stats <
-	    fix_param->num_peer_ac_rx_stats * WLAN_MAX_AC) {
-		wma_err("Insufficient rx_stats buffer: available %d, required %d",
-			param_buf->num_rx_stats,
-			fix_param->num_peer_ac_rx_stats * WLAN_MAX_AC);
 		return QDF_STATUS_E_FAILURE;
 	}
 	for (i = 0; i < fix_param->num_peer_ac_rx_stats; i++) {
@@ -3824,30 +3825,6 @@ void wma_release_wakelock(qdf_wake_lock_t *wl)
 	qdf_runtime_pm_allow_suspend(&wma->wmi_cmd_rsp_runtime_lock);
 }
 
-void wma_prevent_pm_during_roam_sync(t_wma_handle *wma)
-{
-	if (!wma)
-		return;
-
-	if (wma->is_roam_lock_acquired)
-		return;
-
-	qdf_runtime_pm_prevent_suspend(&wma->roam_sync_runtime_lock);
-	wma->is_roam_lock_acquired = true;
-}
-
-void wma_allow_pm_after_roam_sync(t_wma_handle *wma)
-{
-	if (!wma)
-		return;
-
-	if (!wma->is_roam_lock_acquired)
-		return;
-
-	qdf_runtime_pm_allow_suspend(&wma->roam_sync_runtime_lock);
-	wma->is_roam_lock_acquired = false;
-}
-
 QDF_STATUS wma_send_vdev_stop_to_fw(t_wma_handle *wma, uint8_t vdev_id)
 {
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
@@ -4593,7 +4570,6 @@ QDF_STATUS wma_mon_mlme_vdev_down_send(struct vdev_mlme_obj *vdev_mlme,
 	uint8_t vdev_id;
 	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
 	QDF_STATUS status;
-	struct del_bss_resp *resp;
 
 	if (!wma) {
 		wma_err("wma handle is NULL");
@@ -4606,15 +4582,10 @@ QDF_STATUS wma_mon_mlme_vdev_down_send(struct vdev_mlme_obj *vdev_mlme,
 	if (QDF_IS_STATUS_ERROR(status))
 		wma_err("Failed to send vdev down cmd: vdev %d", vdev_id);
 
-	resp = qdf_mem_malloc(sizeof(*resp));
-	if (resp) {
-		resp->vdev_id = vdev_id;
-		resp->status = QDF_STATUS_SUCCESS;
-		wlan_vdev_mlme_sm_deliver_evt(vdev_mlme->vdev,
-					      WLAN_VDEV_SM_EV_DOWN_COMPLETE,
-					      sizeof(*resp),
-					      resp);
-	}
+	wlan_vdev_mlme_sm_deliver_evt(vdev_mlme->vdev,
+				      WLAN_VDEV_SM_EV_DOWN_COMPLETE,
+				      0,
+				      NULL);
 
 	return status;
 }
