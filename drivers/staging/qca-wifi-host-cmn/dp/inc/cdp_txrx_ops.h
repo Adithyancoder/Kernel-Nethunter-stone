@@ -577,10 +577,10 @@ struct cdp_cmn_ops {
 		 (ol_txrx_soc_handle soc, uint8_t vdev_id,
 		  u_int8_t newmac[][QDF_MAC_ADDR_SIZE], uint16_t mac_cnt,
 		  bool limit);
-	uint16_t (*get_peer_id)(ol_txrx_soc_handle soc,
-				uint8_t vdev_id,
-				uint8_t *mac);
 #ifdef QCA_SUPPORT_WDS_EXTENDED
+	uint16_t (*get_wds_ext_peer_id)(ol_txrx_soc_handle soc,
+					uint8_t vdev_id,
+					uint8_t *mac);
 	QDF_STATUS (*set_wds_ext_peer_rx)(ol_txrx_soc_handle soc,
 					  uint8_t vdev_id,
 					  uint8_t *mac,
@@ -834,10 +834,6 @@ struct cdp_mon_ops {
 
 	QDF_STATUS (*txrx_reset_monitor_mode)
 		(ol_txrx_soc_handle soc, uint8_t pdev_id, u_int8_t smart_monitor);
-
-	/*txrx_refresh_monitor_mode: Reapply the active monitor ring filters */
-	QDF_STATUS (*txrx_refresh_monitor_mode)
-		(ol_txrx_soc_handle soc, uint8_t pdev_id, uint8_t vdev_id);
 
 	QDF_STATUS (*txrx_deliver_tx_mgmt)
 		(struct cdp_soc_t *cdp_soc, uint8_t pdev_id, qdf_nbuf_t nbuf);

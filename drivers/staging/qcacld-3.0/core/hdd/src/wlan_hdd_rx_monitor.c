@@ -26,7 +26,6 @@
 #include "wlan_hdd_rx_monitor.h"
 #include "ol_txrx.h"
 #include "cdp_txrx_mon.h"
-#include "wma_api.h"
 
 void hdd_rx_monitor_callback(ol_osif_vdev_handle context,
 				qdf_nbuf_t rxbuf,
@@ -99,30 +98,19 @@ int hdd_enable_monitor_mode(struct net_device *dev)
 {
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
 	uint8_t vdev_id;
-	int ret;
 
 	hdd_enter_dev(dev);
 
 	vdev_id = cdp_get_mon_vdev_from_pdev(soc, OL_TXRX_PDEV_ID);
-	if (vdev_id == (uint8_t)-EINVAL)
+	if (vdev_id < 0)
 		return -EINVAL;
 
-	ret = cdp_set_monitor_mode(soc, vdev_id, false);
-	if (!ret)
-		wma_injection_resume();
-
-	return ret;
+	return cdp_set_monitor_mode(soc, vdev_id, false);
 }
 
 int hdd_disable_monitor_mode(void)
 {
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
-	int ret;
 
-	wma_injection_pre_stop_cleanup();
-	ret = cdp_reset_monitor_mode(soc, OL_TXRX_PDEV_ID, false);
-	if (ret)
-		wma_injection_resume();
-
-	return ret;
+	return cdp_reset_monitor_mode(soc, OL_TXRX_PDEV_ID, false);
 }
