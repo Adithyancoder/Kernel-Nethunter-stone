@@ -225,6 +225,7 @@ HDD_OBJS += $(HDD_SRC_DIR)/wlan_hdd_he.o
 endif
 
 ifeq ($(CONFIG_WLAN_FEATURE_TWT), y)
+CONFIG_FEATURE_FRAME_INJECTION_SUPPORT := y
 HDD_OBJS += $(HDD_SRC_DIR)/wlan_hdd_twt.o
 endif
 
