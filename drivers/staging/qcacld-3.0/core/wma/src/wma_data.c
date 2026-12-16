@@ -401,7 +401,7 @@ static bool __wma_injection_quiesce_helper(tp_wma_handle wma)
 	if (helper->wmi_started || helper->wmi_start_pending) {
 	    wma_injection_begin_operation(WMA_INJECTION_HELPER_OP_STOP, helper);
 	    vdev_stop.vdev_id = helper->vdev_id;
-	    status = wmi_unified_vdev_stop_send(wma->wmi_handle, &vdev_stop);
+	    status = wmi_unified_vdev_stop_send(wma->wmi_handle, vdev_stop.vdev_id);
 		if (QDF_IS_STATUS_ERROR(status)) {
 		    wma_warn("Injection helper stop failed: vdev=%u status=%d",
 			     helper->vdev_id, status);
