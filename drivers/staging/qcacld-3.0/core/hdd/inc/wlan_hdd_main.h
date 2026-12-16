@@ -1248,6 +1248,7 @@ enum qdisc_filter_status {
  * @mon_adapter: hdd_adapter of monitor mode.
  */
 struct hdd_adapter {
+	struct hdd_injection_ctx *injection_ctx;
 	/* Magic cookie for adapter sanity verification.  Note that this
 	 * needs to be at the beginning of the private data structure so
 	 * that it will exist at the beginning of dev->priv and hence
