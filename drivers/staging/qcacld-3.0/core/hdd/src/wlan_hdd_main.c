@@ -116,6 +116,7 @@
 #include <wlan_hdd_ipa.h>
 #include "hif.h"
 #include "wma.h"
+#include "wma_frame_inject.h"
 #include "wlan_policy_mgr_api.h"
 #include "wlan_hdd_tsf.h"
 #include "bmi.h"
@@ -141,6 +142,10 @@
 #include "wlan_reg_ucfg_api.h"
 #include "wlan_dfs_ucfg_api.h"
 #include "wlan_hdd_rx_monitor.h"
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+#include "wlan_hdd_frame_inject.h"
+#include "wlan_hdd_frame_inject_debug.h"
+#endif
 #include "sme_power_save_api.h"
 #include "enet.h"
 #include <cdp_txrx_cmn_struct.h>
@@ -285,7 +290,7 @@ static qdf_wake_lock_t wlan_wake_lock;
 #define HDD_FW_VER_SIID(tgt_fw_ver)           ((tgt_fw_ver & 0xf00000) >> 20)
 #define HDD_FW_VER_CRM_ID(tgt_fw_ver)         (tgt_fw_ver & 0x7fff)
 #define HDD_FW_VER_SUB_ID(tgt_fw_ver_ext) \
-((tgt_fw_ver_ext & 0xf0000000) >> 28)
+(((tgt_fw_ver_ext & 0x1c00) >> 6) | ((tgt_fw_ver_ext & 0xf0000000) >> 28))
 #define HDD_FW_VER_REL_ID(tgt_fw_ver_ext) \
 ((tgt_fw_ver_ext &  0xf800000) >> 23)
 
@@ -2879,11 +2884,6 @@ static int __hdd_mon_open(struct net_device *dev)
 	hdd_enter_dev(dev);
 
 	if (test_bit(DEVICE_IFACE_OPENED, &adapter->event_flags)) {
-#ifdef FEATURE_FRAME_INJECTION_SUPPORT
-		wlan_hdd_netif_queue_control(
-			adapter, WLAN_START_ALL_NETIF_QUEUE_N_CARRIER,
-			WLAN_CONTROL_PATH);
-#endif
 		hdd_debug_rl("Monitor interface is already up");
 		return 0;
 	}
@@ -2892,9 +2892,18 @@ static int __hdd_mon_open(struct net_device *dev)
 	if (ret)
 		return ret;
 
-	/* Ignore duplicate monitor ifup; ensure queues/carrier are up */
+	/*
+	 * Some Android daemons repeatedly issue ifup while monitor mode is
+	 * active. Treat monitor open as idempotent once the interface is already
+	 * opened to avoid re-creating monitor sessions.
+	 */
 	if (hdd_get_conparam() == QDF_GLOBAL_MONITOR_MODE &&
 	    test_bit(DEVICE_IFACE_OPENED, &adapter->event_flags)) {
+		/*
+		 * Keep duplicate monitor ifup idempotent, but re-assert carrier
+		 * and queues so userspace does not observe ENETDOWN after daemon
+		 * races.
+		 */
 		wlan_hdd_netif_queue_control(adapter,
 					     WLAN_START_ALL_NETIF_QUEUE_N_CARRIER,
 					     WLAN_CONTROL_PATH);
@@ -2919,7 +2928,7 @@ static int __hdd_mon_open(struct net_device *dev)
 			ret = hdd_start_adapter(adapter);
 			if (ret) {
 				hdd_err("Failed to start adapter :%d",
-						adapter->device_mode);
+					adapter->device_mode);
 				return ret;
 			}
 			hdd_err("hdd_start_adapters() successful !");
@@ -2941,23 +2950,27 @@ static int __hdd_mon_open(struct net_device *dev)
 	if (!ret)
 		ret = hdd_enable_monitor_mode(dev);
 
-	if (!ret) {
-		hdd_set_current_throughput_level(hdd_ctx,
-						 PLD_BUS_WIDTH_VERY_HIGH);
-		pld_request_bus_bandwidth(hdd_ctx->parent_dev,
-					  PLD_BUS_WIDTH_VERY_HIGH);
-	}
-
 	if (ret)
 		return ret;
 
 	set_bit(DEVICE_IFACE_OPENED, &adapter->event_flags);
+
+	/*
+	 * Monitor interface still needs carrier/tx queues marked up, otherwise
+	 * userspace injection tools fail with ENETDOWN even though mode switch
+	 * succeeded.
+	 */
 	wlan_hdd_netif_queue_control(adapter,
 				     WLAN_START_ALL_NETIF_QUEUE_N_CARRIER,
 				     WLAN_CONTROL_PATH);
 	hdd_warn_rl("monitor open complete: if=%s carrier=%u running=%u pause_map=0x%x",
 		    dev->name, netif_carrier_ok(dev) ? 1 : 0,
 		    netif_running(dev) ? 1 : 0, adapter->pause_map);
+
+	hdd_set_current_throughput_level(hdd_ctx,
+						 PLD_BUS_WIDTH_VERY_HIGH);
+	pld_request_bus_bandwidth(hdd_ctx->parent_dev,
+				  PLD_BUS_WIDTH_VERY_HIGH);
 
 	return 0;
 }
@@ -4407,7 +4420,7 @@ static void hdd_populate_wifi_pos_cfg(struct hdd_context *hdd_ctx)
 }
 #endif
 
-/* Asynchronous Wi-Fi adapter "defrost": clears FROZEN and opens the interface */
+/** Asynchronous Wi-Fi adapter "defrost": clears FROZEN and opens the interface **/
 static void hdd_defrost_worker(struct work_struct *work)
 {
 	struct hdd_adapter *adapter = container_of(work, struct hdd_adapter, defrost_work);
@@ -4560,7 +4573,11 @@ int hdd_stop_no_trans(struct net_device *dev)
 	if (ret)
 		return ret;
 
-	/* Handle monitor-mode ifdown: ignore for non-root, allow for root */
+	/*
+	 * In monitor mode, Android userspace daemons can still issue non-root
+	 * ifdown on wlan0 and tear monitor down unexpectedly, causing ENETDOWN
+	 * in injection/scanning tools. Ignore those requests.
+	 */
 	if (hdd_get_conparam() == QDF_GLOBAL_MONITOR_MODE &&
 	    !uid_eq(current_euid(), GLOBAL_ROOT_UID) &&
 	    (wlan_hdd_is_session_type_monitor(adapter->device_mode) ||
@@ -5952,7 +5969,6 @@ int hdd_vdev_create(struct hdd_adapter *adapter)
 		VDEV_CMD);
 	}
 	hdd_store_nss_chains_cfg_in_vdev(adapter);
-
 	/* Configure vdev params */
 	ucfg_fwol_configure_vdev_params(hdd_ctx->psoc, hdd_ctx->pdev,
 					adapter->device_mode, adapter->vdev_id);
@@ -5966,80 +5982,6 @@ hdd_vdev_destroy_procedure:
 
 	return errno;
 }
-
-#if defined(CONFIG_WIRELESS_EXT) && defined(FEATURE_FRAME_INJECTION_SUPPORT)
-static int hdd_monitor_wext_giwname(struct net_device *dev,
-					struct iw_request_info *info,
-					union iwreq_data *wrqu, char *extra)
-{
-	strscpy(wrqu->name, "IEEE 802.11", IFNAMSIZ);
-
-	return 0;
-}
-
-static int hdd_monitor_wext_giwmode(struct net_device *dev,
-					struct iw_request_info *info,
-					union iwreq_data *wrqu, char *extra)
-{
-	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
-	int ret;
-
-	ret = hdd_validate_adapter(adapter);
-	if (ret)
-		return -EINVAL;
-
-	wrqu->mode = adapter->device_mode == QDF_MONITOR_MODE ?
-		IW_MODE_MONITOR : IW_MODE_INFRA;
-	return 0;
-}
-
-static int hdd_monitor_wext_giwfreq(struct net_device *dev,
-					struct iw_request_info *info,
-					union iwreq_data *wrqu, char *extra)
-{
-	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
-	struct hdd_station_ctx *sta_ctx;
-	uint32_t chan_freq;
-
-	if (!adapter)
-		return -EINVAL;
-
-	chan_freq = adapter->mon_chan_freq;
-
-	if (!chan_freq) {
-		sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
-		if (sta_ctx)
-			chan_freq = sta_ctx->ch_info.freq;
-	}
-
-	if (!chan_freq)
-		return -EINVAL;
-
-	wrqu->freq.m = chan_freq;
-	wrqu->freq.e = 6;
-	return 0;
-}
-
-static const iw_handler hdd_monitor_wext_handlers[] = {
-	[IW_IOCTL_IDX(SIOCGIWNAME)] = hdd_monitor_wext_giwname,
-	[IW_IOCTL_IDX(SIOCGIWFREQ)] = hdd_monitor_wext_giwfreq,
-	[IW_IOCTL_IDX(SIOCGIWMODE)] = hdd_monitor_wext_giwmode,
-};
-
-static const struct iw_handler_def hdd_monitor_wext_handler_def = {
-	.num_standard = QDF_ARRAY_SIZE(hdd_monitor_wext_handlers),
-	.standard = hdd_monitor_wext_handlers,
-};
-
-static void hdd_register_monitor_wext(struct net_device *dev)
-{
-	dev->wireless_handlers = &hdd_monitor_wext_handler_def;
-}
-#else
-static inline void hdd_register_monitor_wext(struct net_device *dev)
-{
-}
-#endif
 
 QDF_STATUS hdd_init_station_mode(struct hdd_adapter *adapter)
 {
@@ -6064,10 +6006,7 @@ QDF_STATUS hdd_init_station_mode(struct hdd_adapter *adapter)
 				  adapter->device_mode);
 
 	hdd_roam_profile_init(adapter);
-	if (adapter->device_mode == QDF_MONITOR_MODE)
-		hdd_register_monitor_wext(adapter->dev);
-	else
-		hdd_register_wext(adapter->dev);
+	hdd_register_wext(adapter->dev);
 
 	hdd_conn_set_connection_state(adapter, eConnectionState_NotConnected);
 	sme_roam_reset_configs(mac_handle, adapter->vdev_id);
@@ -7239,6 +7178,14 @@ struct hdd_adapter *hdd_open_adapter(struct hdd_context *hdd_ctx, uint8_t sessio
 
 	adapter->is_pre_cac_adapter = false;
 
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	/* Initialize frame injection for all adapters */
+	if (QDF_STATUS_SUCCESS != hdd_init_frame_injection(adapter)) {
+		hdd_err("Failed to initialize frame injection for adapter");
+		/* Continue without frame injection support */
+	}
+#endif
+
 	return adapter;
 
 err_destroy_adapter_features_update_work:
@@ -7269,6 +7216,12 @@ static void __hdd_close_adapter(struct hdd_context *hdd_ctx,
 	qdf_event_destroy(&adapter->acs_complete_event);
 	qdf_event_destroy(&adapter->peer_cleanup_done);
 	hdd_adapter_feature_update_work_deinit(adapter);
+
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	/* Cleanup frame injection */
+	hdd_deinit_frame_injection(adapter);
+#endif
+
 	hdd_cleanup_adapter(hdd_ctx, adapter, rtnl_held);
 
 	if (hdd_ctx->current_intf_count != 0)
@@ -7644,7 +7597,7 @@ QDF_STATUS hdd_stop_adapter(struct hdd_context *hdd_ctx,
 		wlan_hdd_scan_abort(adapter);
 		hdd_deregister_hl_netdev_fc_timer(adapter);
 		hdd_deregister_tx_flow_control(adapter);
-		status = hdd_disable_monitor_mode();
+		status = hdd_disable_monitor_mode(adapter->dev);
 		if (QDF_IS_STATUS_ERROR(status))
 			hdd_err_rl("datapath reset failed for montior mode");
 		hdd_set_idle_ps_config(hdd_ctx, true);
@@ -8725,23 +8678,10 @@ int wlan_hdd_set_mon_chan(struct hdd_adapter *adapter, qdf_freq_t freq,
 	}
 	adapter->monitor_mode_vdev_up_in_progress = true;
 
-	/* WEXT channel changes are used by legacy monitor-mode hoppers */
-	status = wma_injection_channel_change_begin(adapter->vdev_id, freq);
-	if (status == QDF_STATUS_E_ALREADY) {
-		adapter->monitor_mode_vdev_up_in_progress = false;
-		return 0;
-	}
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_warn("failed to quiesce monitor injection: %d", status);
-		adapter->monitor_mode_vdev_up_in_progress = false;
-		return qdf_status_to_os_return(status);
-	}
-
 	status = sme_roam_channel_change_req(hdd_ctx->mac_handle,
 					     bssid, &roam_profile.ch_params,
 					     &roam_profile);
 	if (status) {
-		wma_injection_channel_change_end(false);
 		hdd_err("Status: %d Failed to set sme_roam Channel for monitor mode",
 			status);
 		adapter->monitor_mode_vdev_up_in_progress = false;
@@ -8770,10 +8710,7 @@ int wlan_hdd_set_mon_chan(struct hdd_adapter *adapter, qdf_freq_t freq,
 			hdd_err_rl("Failed monitor mode vdev up(status-%d)",
 				  status);
 
-		wma_injection_channel_change_end(false);
 		adapter->monitor_mode_vdev_up_in_progress = false;
-	} else {
-		wma_injection_channel_change_end(true);
 	}
 
 	return qdf_status_to_os_return(status);
@@ -8802,8 +8739,7 @@ static inline void hdd_delete_sta(struct hdd_adapter *adapter)
 static void hdd_stop_p2p_go(struct hdd_adapter *adapter)
 {
 	hdd_debug("[SSR] send stop iface ap to supplicant");
-	cfg80211_stop_iface(adapter->hdd_ctx->wiphy, &adapter->wdev,
-			    GFP_KERNEL);
+	cfg80211_stop_iface(adapter->hdd_ctx->wiphy, &adapter->wdev, GFP_KERNEL);
 }
 
 /**
@@ -9668,7 +9604,6 @@ void hdd_wlan_exit(struct hdd_context *hdd_ctx)
 	hdd_deinit_regulatory_update_event(hdd_ctx);
 
 	hdd_driver_memdump_deinit();
-
 	qdf_nbuf_deinit_replenish_timer();
 
 	if (QDF_GLOBAL_MONITOR_MODE ==  hdd_get_conparam()) {
@@ -11230,24 +11165,12 @@ static void hdd_adapter_param_update_work(void *arg)
 
 QDF_STATUS hdd_init_adapter_ops_wq(struct hdd_context *hdd_ctx)
 {
-	QDF_STATUS status;
-
 	hdd_enter();
 
 	hdd_ctx->adapter_ops_wq =
 		qdf_alloc_high_prior_ordered_workqueue("hdd_adapter_ops_wq");
-	if (!hdd_ctx->adapter_ops_wq) {
-		hdd_exit();
+	if (!hdd_ctx->adapter_ops_wq)
 		return QDF_STATUS_E_NOMEM;
-	}
-
-	status = hdd_monitor_restore_work_init(hdd_ctx);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		qdf_destroy_workqueue(0, hdd_ctx->adapter_ops_wq);
-		hdd_ctx->adapter_ops_wq = NULL;
-		hdd_exit();
-		return status;
-	}
 
 	hdd_exit();
 
@@ -11258,15 +11181,8 @@ void hdd_deinit_adapter_ops_wq(struct hdd_context *hdd_ctx)
 {
 	hdd_enter();
 
-	if (!hdd_ctx->adapter_ops_wq) {
-		hdd_exit();
-		return;
-	}
-
-	hdd_monitor_restore_work_deinit(hdd_ctx);
 	qdf_flush_workqueue(0, hdd_ctx->adapter_ops_wq);
 	qdf_destroy_workqueue(0, hdd_ctx->adapter_ops_wq);
-	hdd_ctx->adapter_ops_wq = NULL;
 
 	hdd_exit();
 }
@@ -15742,7 +15658,6 @@ int hdd_wlan_startup(struct hdd_context *hdd_ctx)
 
 	osif_request_manager_init();
 	hdd_driver_memdump_init();
-
 	hdd_dp_trace_init(hdd_ctx->config);
 
 	errno = hdd_init_regulatory_update_event(hdd_ctx);
@@ -16952,6 +16867,15 @@ int hdd_init(void)
 	hdd_register_debug_callback();
 	wlan_roam_debug_init();
 
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	/* Initialize frame injection debug interfaces */
+	status = hdd_injection_init_debug_interfaces();
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_warn("Failed to initialize frame injection debug interfaces: %d", status);
+		/* Continue without debug interfaces - not critical */
+	}
+#endif
+
 	return 0;
 }
 
@@ -16965,6 +16889,11 @@ int hdd_init(void)
 void hdd_deinit(void)
 {
 	wlan_roam_debug_deinit();
+
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	/* Cleanup frame injection debug interfaces */
+	hdd_injection_deinit_debug_interfaces();
+#endif
 
 #ifdef WLAN_LOGGING_SOCK_SVC_ENABLE
 	wlan_logging_sock_deinit_svc();
@@ -17100,8 +17029,23 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 	static const char wlan_on_str[] = "ON";
 	int ret;
 	unsigned long rc;
-	struct hdd_context *hdd_ctx;
+	struct hdd_context *hdd_ctx = NULL;
+	bool monitor_active = false;
+	bool monitor_mode_global = false;
 	bool turning_on = false;
+
+	monitor_mode_global = (hdd_get_conparam() == QDF_GLOBAL_MONITOR_MODE);
+	if (monitor_mode_global)
+		monitor_active = true;
+
+	if (hdd_ctx) {
+		struct hdd_adapter *mon_adapter;
+
+		mon_adapter = hdd_get_adapter(hdd_ctx, QDF_MONITOR_MODE);
+		if (mon_adapter &&
+		    test_bit(DEVICE_IFACE_OPENED, &mon_adapter->event_flags))
+			monitor_active = true;
+	}
 
 	if (copy_from_user(buf, user_buf, 3)) {
 		pr_err("Failed to read buffer\n");
@@ -17109,13 +17053,25 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 	}
 
 	if (strncmp(buf, wlan_off_str, strlen(wlan_off_str)) == 0) {
-		hdd_info("Wifi turning off from UI\n");
+		if (monitor_active &&
+		    !uid_eq(current_euid(), GLOBAL_ROOT_UID)) {
+		    hdd_warn_rl("Ignoring framework wifi OFF while monitor mode is active (%s)",
+			    current->comm);
+		    goto exit;
+		}
+		pr_debug("Wifi turning off from UI\n");
 		hdd_inform_wifi_off();
 		goto exit;
 	}
 
 	if (strncmp(buf, wlan_on_str, strlen(wlan_on_str)) == 0) {
-		hdd_info("Wifi Turning On from UI\n");
+		if (monitor_active &&
+		    !uid_eq(current_euid(), GLOBAL_ROOT_UID)) {
+		    hdd_warn_rl("Ignoring framework wifi ON while monitor mode is active (%s)",
+			    current->comm);
+		    goto exit;
+		}
+		pr_debug("Wifi Turning On from UI\n");
 		turning_on = true;
 	}
 
@@ -17695,7 +17651,20 @@ static void hdd_stop_present_mode(struct hdd_context *hdd_ctx,
 		hdd_info("Release wakelock for monitor mode!");
 		qdf_wake_lock_release(&hdd_ctx->monitor_mode_wakelock,
 				      WIFI_POWER_EVENT_WAKELOCK_MONITOR_MODE);
-		wma_injection_pre_stop_cleanup();
+
+		/*
+		 * Destroy the hidden injection STA helper vdev BEFORE
+		 * stopping adapters.  The firmware asserts in
+		 * dispatch_wlan_pdev_cmds if the orphaned STA vdev is
+		 * still present when the monitor vdev is torn down.
+		 */
+		{
+			tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
+
+			if (wma)
+				wma_injection_pre_stop_cleanup(wma);
+		}
+
 		/* fallthrough */
 	case QDF_GLOBAL_MISSION_MODE:
 	case QDF_GLOBAL_FTM_MODE:
@@ -18014,7 +17983,6 @@ int hdd_driver_load(void)
 
 	hdd_loaded = true;
 	hdd_debug("%s: driver loaded", WLAN_MODULE_NAME);
-
 	return 0;
 
 pld_deinit:
@@ -19708,4 +19676,3 @@ static const struct kernel_param_ops timer_multiplier_ops = {
 };
 
 module_param_cb(timer_multiplier, &timer_multiplier_ops, NULL, 0644);
-

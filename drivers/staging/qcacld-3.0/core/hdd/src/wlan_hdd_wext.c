@@ -10203,50 +10203,58 @@ static const struct iw_priv_args we_private_args[] = {
 #endif /* WLAN_FEATURE_MOTION_DETECTION */
 };
 
-/* WEXT handler: return current channel frequency (SIOCGIWFREQ) */
+/**
+ * hdd_wext_giwfreq() - SIOCGIWFREQ handler for monitor mode
+ * @dev: net_device
+ * @info: request info
+ * @freq: output frequency
+ * @extra: extra data (unused)
+ *
+ * Reports the current operating frequency so that tools like aireplay-ng
+ * and mdk3 can determine the channel.  Reads adapter->mon_chan_freq first
+ * (set by cfg80211 set_monitor_channel), falls back to ch_info.freq.
+ *
+ * Return: 0 on success, negative errno on failure.
+ */
 static int hdd_wext_giwfreq(struct net_device *dev,
 			    struct iw_request_info *info,
 			    struct iw_freq *freq, char *extra)
 {
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
 	struct hdd_station_ctx *sta_ctx;
-	qdf_freq_t chan_freq = 0;
+	uint32_t chan_freq;
 
-	if (hdd_validate_adapter(adapter))
+	if (!adapter)
 		return -EINVAL;
 
-	switch (adapter->device_mode) {
-	case QDF_MONITOR_MODE:
+	chan_freq = adapter->mon_chan_freq;
+
+	if (!chan_freq) {
 		sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
 		if (sta_ctx)
 			chan_freq = sta_ctx->ch_info.freq;
-		break;
-	case QDF_STA_MODE:
-	case QDF_P2P_CLIENT_MODE:
-		sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
-		if (sta_ctx)
-			chan_freq = sta_ctx->conn_info.chan_freq;
-		break;
-	default:
-		return -EOPNOTSUPP;
 	}
 
 	if (!chan_freq)
-		return -ENODATA;
+		return -EINVAL;
 
 	freq->m = chan_freq;
 	freq->e = 6;
-
 	return 0;
 }
 
-/* Aircrack-ng reads SIOCGIWFREQ instead of the nl80211 chandef. */
+/*
+ * Standard wext handler table.  Only SIOCGIWFREQ is needed — tools like
+ * aireplay-ng use it to determine the current channel.  Without this, the
+ * driver's we_handler_def (num_standard=0) prevents cfg80211's wext compat
+ * layer from ever being reached, causing "channel -1".
+ */
 static const iw_handler we_standard[] = {
 	[IW_IOCTL_IDX(SIOCGIWFREQ)] = (iw_handler)hdd_wext_giwfreq,
 };
 
 const struct iw_handler_def we_handler_def = {
-	.num_standard = QDF_ARRAY_SIZE(we_standard),
+	.num_standard = ARRAY_SIZE(we_standard),
 	.num_private = QDF_ARRAY_SIZE(we_private),
 	.num_private_args = QDF_ARRAY_SIZE(we_private_args),
 

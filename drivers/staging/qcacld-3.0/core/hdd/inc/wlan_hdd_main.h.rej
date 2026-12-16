@@ -1,0 +1,17 @@
+--- drivers/staging/qcacld-3.0/core/hdd/inc/wlan_hdd_main.h
++++ drivers/staging/qcacld-3.0/core/hdd/inc/wlan_hdd_main.h
+@@ -1569,9 +1572,14 @@ struct hdd_adapter {
+ #endif
+ 	bool delete_in_progress;
+ 	qdf_atomic_t net_dev_hold_ref_count[NET_DEV_HOLD_ID_MAX];
++
+ #ifdef WLAN_FEATURE_PKT_CAPTURE
+ 	struct hdd_adapter *mon_adapter;
+ #endif
++
++#ifdef FEATURE_FRAME_INJECTION_SUPPORT
++	struct hdd_injection_ctx *injection_ctx;
++#endif
+ };
+ 
+ #define WLAN_HDD_GET_STATION_CTX_PTR(adapter) (&(adapter)->session.station)

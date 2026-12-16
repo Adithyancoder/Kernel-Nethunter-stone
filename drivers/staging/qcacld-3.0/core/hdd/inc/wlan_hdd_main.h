@@ -98,6 +98,9 @@
 #include "wlan_hdd_oemdata.h"
 #endif
 #include "wlan_hdd_he.h"
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+#include "wlan_hdd_frame_inject.h"
+#endif
 
 #include <net/neighbour.h>
 #include <net/netevent.h>
@@ -2257,12 +2260,6 @@ struct hdd_context {
 	bool is_therm_stats_in_progress;
 #endif
 	uint64_t bw_vote_time;
-#ifdef FEATURE_FRAME_INJECTION_SUPPORT
-	qdf_work_t monitor_restore_work;
-	enum hdd_work_status monitor_restore_work_status;
-	char monitor_restore_iface[IFNAMSIZ];
-	bool monitor_restore_pending;
-#endif
 };
 
 /**

@@ -33,15 +33,15 @@
 #include <linux/skbuff.h>
 #include <linux/etherdevice.h>
 #include <linux/if_ether.h>
-#include <asm/unaligned.h>
 #include <linux/inetdevice.h>
 #include <cds_sched.h>
 #include <cds_utils.h>
 
+#include <net/ieee80211_radiotap.h>
+
 #include <wlan_hdd_p2p.h>
 #include <linux/wireless.h>
 #include <net/cfg80211.h>
-#include <net/ieee80211_radiotap.h>
 #include "sap_api.h"
 #include "wlan_hdd_wmm.h"
 #include "wlan_hdd_tdls.h"
@@ -56,17 +56,17 @@
 #include "wlan_hdd_rx_monitor.h"
 #include "wlan_hdd_power.h"
 #include "wlan_hdd_cfg80211.h"
-#include "wlan_hdd_main.h"
 #include <wlan_hdd_tsf.h>
 #include <net/tcp.h>
 #include "wma_api.h"
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+#include "wlan_hdd_frame_inject.h"
+#endif
 
 #include "wlan_hdd_nud_tracking.h"
 #include "dp_txrx.h"
-#if defined(WLAN_SUPPORT_RX_FISA)
+#ifdef WLAN_SUPPORT_RX_FISA
 #include "dp_fisa_rx.h"
-#else
-#include <net/ieee80211_radiotap.h>
 #endif
 #include <ol_defines.h>
 #include "cfg_ucfg_api.h"
@@ -896,6 +896,154 @@ void hdd_get_transmit_mac_addr(struct hdd_adapter *adapter, struct sk_buff *skb,
 	}
 }
 
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+/**
+ * hdd_is_monitor_tx_dev() - detect monitor-mode netdev tx context
+ * @adapter: HDD adapter bound to @dev
+ * @dev: Linux net device receiving tx frame
+ *
+ * Return: true if tx path should be treated as monitor injection
+ */
+static bool hdd_is_monitor_tx_dev(struct hdd_adapter *adapter,
+				  struct net_device *dev)
+{
+	if (!adapter || !dev)
+		return false;
+
+	if (adapter->device_mode == QDF_MONITOR_MODE)
+		return true;
+
+	if (dev->type == ARPHRD_IEEE80211_RADIOTAP)
+		return true;
+
+	if (dev->ieee80211_ptr &&
+	    dev->ieee80211_ptr->iftype == NL80211_IFTYPE_MONITOR)
+		return true;
+
+	return false;
+}
+
+/**
+ * hdd_monitor_mode_tx_inject() - inject frame from monitor netdev
+ * @adapter: HDD adapter
+ * @dev: net_device carrying frame
+ * @skb: Tx skb containing radiotap + 802.11, or raw 802.11 frame
+ *
+ * Return: None
+ */
+static void hdd_monitor_mode_tx_inject(struct hdd_adapter *adapter,
+				       struct net_device *dev,
+				       struct sk_buff *skb)
+{
+	static bool mon_tx_path_logged;
+	static bool mon_ctx_force_logged;
+	struct ieee80211_radiotap_header *rthdr;
+	struct inject_frame_req *req;
+	uint8_t *frame_data;
+	uint16_t rtap_len;
+	uint32_t frame_len;
+	uint64_t now;
+	QDF_STATUS status;
+	bool has_radiotap = false;
+
+	if (!adapter || !adapter->injection_ctx || !skb)
+		goto drop;
+
+	/*
+	 * Monitor TX can be reached even when adapter->device_mode has not been
+	 * switched to QDF_MONITOR_MODE. Keep injection context aligned with the
+	 * actual netdev iftype seen on the TX path.
+	 */
+	if (!adapter->injection_ctx->is_monitor_mode) {
+		adapter->injection_ctx->is_monitor_mode = true;
+		if (!mon_ctx_force_logged) {
+			hdd_warn("monitor tx: forcing injection monitor context on adapter vdev=%u iftype=%d",
+				 adapter->vdev_id,
+				 (dev && dev->ieee80211_ptr) ?
+				 dev->ieee80211_ptr->iftype : -1);
+			mon_ctx_force_logged = true;
+		}
+	}
+
+	if (skb->len < 10) {
+		hdd_err_rl("monitor tx: invalid skb len %u", skb->len);
+		goto drop;
+	}
+
+	/*
+	 * Prefer radiotap format (normal for monitor TX), but allow fallback to
+	 * raw 802.11 if userspace or netdev path does not prepend radiotap.
+	 */
+	if (skb->len >= sizeof(*rthdr)) {
+		rthdr = (struct ieee80211_radiotap_header *)skb->data;
+		if (rthdr->it_version == 0) {
+			rtap_len = ieee80211_get_radiotap_len(skb->data);
+			if (rtap_len >= sizeof(*rthdr) && rtap_len < skb->len)
+				has_radiotap = true;
+		}
+	}
+
+	if (has_radiotap) {
+		frame_data = skb->data + rtap_len;
+		frame_len = skb->len - rtap_len;
+	} else {
+		frame_data = skb->data;
+		frame_len = skb->len;
+		hdd_warn_rl("monitor tx: no radiotap header (dev_type=%u), using raw 802.11 len=%u",
+			    dev ? dev->type : 0, frame_len);
+	}
+
+	if (!frame_len || frame_len > HDD_FRAME_INJECT_MAX_SIZE) {
+		hdd_err_rl("monitor tx: invalid 802.11 frame length %u", frame_len);
+		goto drop;
+	}
+
+	if (!mon_tx_path_logged) {
+		hdd_warn("monitor tx path active: mode=%d iftype=%d dev_type=%u radiotap=%u skb_len=%u frame_len=%u vdev=%u",
+			 adapter->device_mode,
+			 (dev && dev->ieee80211_ptr) ? dev->ieee80211_ptr->iftype : -1,
+			 dev ? dev->type : 0, has_radiotap ? 1 : 0,
+			 skb->len, frame_len, adapter->vdev_id);
+		mon_tx_path_logged = true;
+	}
+
+	req = qdf_mem_malloc(sizeof(*req));
+	if (!req)
+		goto drop;
+
+	req->frame_data = qdf_mem_malloc(frame_len);
+	if (!req->frame_data) {
+		qdf_mem_free(req);
+		goto drop;
+	}
+
+	qdf_mem_copy(req->frame_data, frame_data, frame_len);
+
+	now = qdf_get_log_timestamp();
+
+	req->frame_len = frame_len;
+	req->tx_flags = 0;
+	req->retry_count = 0;
+	req->tx_rate = 0;
+	req->timestamp = now;
+	req->session_id = (uint32_t)now;
+	req->submit_time = now;
+	req->queue_time = 0;
+	req->process_time = 0;
+	req->complete_time = 0;
+
+	status = hdd_process_frame_injection(adapter, req);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err_rl("monitor tx: frame injection enqueue failed: %d", status);
+		qdf_mem_free(req->frame_data);
+		qdf_mem_free(req);
+	}
+
+drop:
+	kfree_skb(skb);
+}
+#endif
+
 #ifdef HANDLE_BROADCAST_EAPOL_TX_FRAME
 /**
  * wlan_hdd_fix_broadcast_eapol() - Fix broadcast eapol
@@ -977,163 +1125,6 @@ static void hdd_mark_icmp_req_to_fw(struct hdd_context *hdd_ctx,
 }
 #endif
 
-#ifdef FEATURE_FRAME_INJECTION_SUPPORT
-#define HDD_IEEE80211_FCS_LEN 4
-
-static bool hdd_monitor_tx_dev(struct hdd_adapter *adapter,
-			       struct net_device *dev)
-{
-	if (!adapter || !dev)
-		return false;
-
-	return hdd_get_conparam() == QDF_GLOBAL_MONITOR_MODE ||
-	       wlan_hdd_is_session_type_monitor(adapter->device_mode) ||
-	       dev->type == ARPHRD_IEEE80211_RADIOTAP;
-}
-
-static bool hdd_radiotap_flags(const struct sk_buff *skb, uint16_t rtap_len,
-			       uint8_t *flags)
-{
-	const struct ieee80211_radiotap_header *rtap;
-	uint32_t present;
-	uint32_t first_present;
-	unsigned int offset;
-
-	*flags = 0;
-
-	if (rtap_len < sizeof(*rtap) || rtap_len > skb->len)
-		return false;
-
-	rtap = (const struct ieee80211_radiotap_header *)skb->data;
-	first_present = le32_to_cpu(rtap->it_present);
-	present = first_present;
-	offset = sizeof(*rtap);
-
-	while (present & BIT(IEEE80211_RADIOTAP_EXT)) {
-		if (offset + sizeof(uint32_t) > rtap_len)
-			return false;
-
-		present = get_unaligned_le32(skb->data + offset);
-		offset += sizeof(uint32_t);
-	}
-
-	if (!(first_present & BIT(IEEE80211_RADIOTAP_FLAGS)))
-		return true;
-
-	if (first_present & BIT(IEEE80211_RADIOTAP_TSFT)) {
-		offset = ALIGN(offset, 8);
-		if (offset + sizeof(uint64_t) > rtap_len)
-			return false;
-		offset += sizeof(uint64_t);
-	}
-
-	if (offset + sizeof(uint8_t) > rtap_len)
-		return false;
-
-	*flags = skb->data[offset];
-	return true;
-}
-
-static bool hdd_strip_radiotap(struct sk_buff *skb)
-{
-	const struct ieee80211_radiotap_header *rtap;
-	uint16_t rtap_len;
-	uint8_t rtap_flags;
-
-	if (skb->len < sizeof(*rtap))
-		return true;
-
-	rtap = (const struct ieee80211_radiotap_header *)skb->data;
-	if (rtap->it_version != PKTHDR_RADIOTAP_VERSION)
-		return true;
-
-	rtap_len = le16_to_cpu(rtap->it_len);
-	if (rtap_len < sizeof(*rtap) || rtap_len >= skb->len) {
-		hdd_dp_warn_rl("monitor tx: invalid radiotap len %u skb len %u",
-			       rtap_len, skb->len);
-		return false;
-	}
-
-	if (!hdd_radiotap_flags(skb, rtap_len, &rtap_flags)) {
-		hdd_dp_warn_rl("monitor tx: failed to parse radiotap header");
-		return false;
-	}
-
-	skb_pull(skb, rtap_len);
-
-	if (rtap_flags & IEEE80211_RADIOTAP_F_FCS) {
-		if (skb->len <= HDD_IEEE80211_FCS_LEN)
-			return false;
-
-		skb_trim(skb, skb->len - HDD_IEEE80211_FCS_LEN);
-	}
-
-	return true;
-}
-
-static bool hdd_injection_frame_is_valid(const struct sk_buff *skb)
-{
-	const struct ieee80211_hdr *hdr;
-	unsigned int hdr_len;
-
-	/* Every 802.11 frame has frame control and a type-specific header. */
-	if (skb->len < sizeof(hdr->frame_control))
-		return false;
-
-	hdr = (const struct ieee80211_hdr *)skb->data;
-	hdr_len = ieee80211_hdrlen(hdr->frame_control);
-
-	if (!hdr_len || skb->len < hdr_len)
-		return false;
-
-	return ieee80211_is_mgmt(hdr->frame_control) ||
-	       ieee80211_is_ctl(hdr->frame_control) ||
-	       ieee80211_is_data(hdr->frame_control);
-}
-
-static void hdd_monitor_mode_tx_inject(struct hdd_adapter *adapter,
-				       struct net_device *dev,
-				       struct sk_buff *skb)
-{
-	QDF_STATUS status;
-
-	if (!adapter) {
-		kfree_skb(skb);
-		return;
-	}
-
-	if (!hdd_strip_radiotap(skb)) {
-		kfree_skb(skb);
-		return;
-	}
-
-	if (!hdd_injection_frame_is_valid(skb)) {
-		hdd_dp_warn_rl("monitor tx: dropping invalid injection frame len %u",
-			       skb->len);
-		kfree_skb(skb);
-		return;
-	}
-
-	/*
-	 * Packet sockets leave their own data in skb->cb.  The DP exception
-	 * path interprets bytes in that area as QDF flags, including the
-	 * packet-to-firmware bit, so start monitor frames with a clean QDF CB.
-	 */
-	qdf_nbuf_reset_ctxt((qdf_nbuf_t)skb);
-
-	status = wma_injection_tx((qdf_nbuf_t)skb,
-				  adapter->vdev_id);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_dp_warn_rl("monitor tx: injection failed vdev %u status %d",
-			       adapter->vdev_id, status);
-		kfree_skb(skb);
-		return;
-	}
-
-	netif_trans_update(dev);
-}
-#endif /* FEATURE_FRAME_INJECTION_SUPPORT */
-
 /**
  * __hdd_hard_start_xmit() - Transmit a frame
  * @skb: pointer to OS packet (sk_buff)
@@ -1155,8 +1146,7 @@ static void __hdd_hard_start_xmit(struct sk_buff *skb,
 	enum sme_qos_wmmuptype up;
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
 	bool granted;
-	struct hdd_tx_rx_stats *stats;
-	struct hdd_station_ctx *sta_ctx;
+	struct hdd_station_ctx *sta_ctx = &adapter->session.station;
 	struct qdf_mac_addr mac_addr;
 	struct qdf_mac_addr mac_addr_tx_allowed = QDF_MAC_ADDR_ZERO_INIT;
 	uint8_t pkt_type = 0;
@@ -1169,14 +1159,11 @@ static void __hdd_hard_start_xmit(struct sk_buff *skb,
 	bool is_dhcp = false;
 
 #ifdef FEATURE_FRAME_INJECTION_SUPPORT
-	if (hdd_monitor_tx_dev(adapter, dev)) {
+	if (hdd_is_monitor_tx_dev(adapter, dev)) {
 		hdd_monitor_mode_tx_inject(adapter, dev, skb);
 		return;
 	}
 #endif
-	/* Monitor TX does not use the normal station datapath state. */
-	stats = &adapter->hdd_stats.tx_rx_stats;
-	sta_ctx = &adapter->session.station;
 
 #ifdef QCA_WIFI_FTM
 	if (hdd_get_conparam() == QDF_GLOBAL_FTM_MODE) {
@@ -2971,7 +2958,7 @@ void wlan_hdd_netif_queue_control(struct hdd_adapter *adapter,
 	struct hdd_netif_queue_history *txq_hist_ptr;
 
 	if ((!adapter) || (WLAN_HDD_ADAPTER_MAGIC != adapter->magic) ||
-		 (!adapter->dev)) {
+			(!adapter->dev)) {
 		hdd_err("adapter is invalid");
 		return;
 	}
@@ -3235,19 +3222,19 @@ int hdd_set_mon_rx_cb(struct net_device *dev)
 	cdp_vdev_register(soc, adapter->vdev_id,
 			  (ol_osif_vdev_handle)adapter,
 			  &txrx_ops);
-	/* peer is created wma_vdev_attach->wma_create_peer */
-	qdf_status = cdp_peer_register(soc, OL_TXRX_PDEV_ID, &sta_desc);
-	if (QDF_STATUS_SUCCESS != qdf_status) {
-		hdd_err("cdp_peer_register() failed to register. Status= %d [0x%08X]",
-			qdf_status, qdf_status);
-		goto exit;
-	}
-
 	qdf_status = sme_create_mon_session(hdd_ctx->mac_handle,
 					    adapter->mac_addr.bytes,
 					    adapter->vdev_id);
 	if (QDF_STATUS_SUCCESS != qdf_status) {
 		hdd_err("sme_create_mon_session() failed to register. Status= %d [0x%08X]",
+			qdf_status, qdf_status);
+		goto exit;
+	}
+
+	/* peer is created wma_vdev_attach->wma_create_peer */
+	qdf_status = cdp_peer_register(soc, OL_TXRX_PDEV_ID, &sta_desc);
+	if (QDF_STATUS_SUCCESS != qdf_status) {
+		hdd_err("cdp_peer_register() failed to register. Status= %d [0x%08X]",
 			qdf_status, qdf_status);
 	}
 
