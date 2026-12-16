@@ -30,6 +30,8 @@
 #include <linux/init.h>
 #include <linux/etherdevice.h>
 #include <linux/wireless.h>
+#include <linux/cred.h>
+#include <linux/uidgid.h>
 #include "osif_sync.h"
 #include <wlan_hdd_includes.h>
 #include <net/arp.h>
@@ -100,6 +102,7 @@
 
 #include <cdp_txrx_cmn.h>
 #include <cdp_txrx_misc.h>
+#include <cdp_txrx_mon.h>
 #include <qca_vendor.h>
 #include "wlan_pmo_ucfg_api.h"
 #include "os_if_wifi_pos.h"
@@ -166,6 +169,10 @@
 #include "wlan_roam_debug.h"
 #include "wlan_pkt_capture_ucfg_api.h"
 #include "os_if_pkt_capture.h"
+
+/* Con_mode values (STA / MONITOR) */
+#define CON_MODE_STA		0
+#define CON_MODE_MONITOR	4
 
 #define g_mode_rates_size (12)
 #define a_mode_rates_size (8)
@@ -577,7 +584,7 @@ static const struct ieee80211_txrx_stypes
 static const struct ieee80211_iface_limit
 	wlan_hdd_sta_iface_limit[] = {
 	{
-		.max = 3,       /* p2p0 is a STA as well */
+		.max = 2,
 		.types = BIT(NL80211_IFTYPE_STATION),
 	},
 };
@@ -586,7 +593,7 @@ static const struct ieee80211_iface_limit
 static const struct ieee80211_iface_limit
 	wlan_hdd_ap_iface_limit[] = {
 	{
-		.max = (QDF_MAX_NO_OF_SAP_MODE + SAP_MAX_OBSS_STA_CNT),
+		.max = (QDF_MAX_NO_OF_SAP_MODE),
 		.types = BIT(NL80211_IFTYPE_AP),
 	},
 };
@@ -604,13 +611,11 @@ static const struct ieee80211_iface_limit
 	},
 };
 
+/* STA + AP combination */
 static const struct ieee80211_iface_limit
 	wlan_hdd_sta_ap_iface_limit[] = {
 	{
-		/* We need 1 extra STA interface for OBSS scan when SAP starts
-		 * with HT40 in STA+SAP concurrency mode
-		 */
-		.max = (1 + SAP_MAX_OBSS_STA_CNT),
+		.max = 1,
 		.types = BIT(NL80211_IFTYPE_STATION),
 	},
 	{
@@ -619,12 +624,11 @@ static const struct ieee80211_iface_limit
 	},
 };
 
-/* STA + P2P combination */
+/* STA + P2P + P2P combination */
 static const struct ieee80211_iface_limit
 	wlan_hdd_sta_p2p_iface_limit[] = {
 	{
-		/* One reserved for dedicated P2PDEV usage */
-		.max = 2,
+		.max = 1,
 		.types = BIT(NL80211_IFTYPE_STATION)
 	},
 	{
@@ -636,32 +640,26 @@ static const struct ieee80211_iface_limit
 	},
 };
 
-/* STA + AP + P2PGO combination */
+/* STA + AP + P2P combination */
 static const struct ieee80211_iface_limit
-wlan_hdd_sta_ap_p2pgo_iface_limit[] = {
-	/* Support for AP+P2PGO interfaces */
+wlan_hdd_sta_ap_p2p_iface_limit[] = {
 	{
-	   .max = 2,
+	   .max = 1,
 	   .types = BIT(NL80211_IFTYPE_STATION)
 	},
 	{
 	   .max = 1,
-	   .types = BIT(NL80211_IFTYPE_P2P_GO)
+	   .types = BIT(NL80211_IFTYPE_P2P_GO) | BIT(NL80211_IFTYPE_P2P_CLIENT)
 	},
 	{
 	   .max = 1,
 	   .types = BIT(NL80211_IFTYPE_AP)
-	}
+	},
 };
 
 /* SAP + P2P combination */
 static const struct ieee80211_iface_limit
 wlan_hdd_sap_p2p_iface_limit[] = {
-	{
-	   /* 1 dedicated for p2p0 which is a STA type */
-	   .max = 1,
-	   .types = BIT(NL80211_IFTYPE_STATION)
-	},
 	{
 	   /* The p2p interface in SAP+P2P can be GO/CLI.
 	    * The p2p connection can be formed on p2p0 or p2p-p2p0-x.
@@ -680,11 +678,6 @@ wlan_hdd_sap_p2p_iface_limit[] = {
 static const struct ieee80211_iface_limit
 wlan_hdd_p2p_p2p_iface_limit[] = {
 	{
-	   /* 1 dedicated for p2p0 which is a STA type */
-	   .max = 1,
-	   .types = BIT(NL80211_IFTYPE_STATION)
-	},
-	{
 	   /* The p2p interface in P2P+P2P can be GO/CLI.
 	    * For P2P+P2P, the new interfaces are formed on p2p-p2p0-x.
 	    */
@@ -701,20 +694,50 @@ static const struct ieee80211_iface_limit
 	},
 };
 
+/* STA + NAN disc combination */
+static const struct ieee80211_iface_limit
+	wlan_hdd_sta_nan_iface_limit[] = {
+	{
+		/* STA */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_STATION)
+	},
+	{
+		/* NAN */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_NAN),
+	},
+};
+
+/* SAP + NAN disc combination */
+static const struct ieee80211_iface_limit
+	wlan_hdd_sap_nan_iface_limit[] = {
+	{
+		/* SAP */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_AP)
+	},
+	{
+		/* NAN */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_NAN),
+	},
+};
+
 static struct ieee80211_iface_combination
 	wlan_hdd_iface_combination[] = {
 	/* STA */
 	{
 		.limits = wlan_hdd_sta_iface_limit,
 		.num_different_channels = 2,
-		.max_interfaces = 3,
+		.max_interfaces = 2,
 		.n_limits = ARRAY_SIZE(wlan_hdd_sta_iface_limit),
 	},
 	/* AP */
 	{
 		.limits = wlan_hdd_ap_iface_limit,
 		.num_different_channels = 2,
-		.max_interfaces = (SAP_MAX_OBSS_STA_CNT + QDF_MAX_NO_OF_SAP_MODE),
+		.max_interfaces = (QDF_MAX_NO_OF_SAP_MODE),
 		.n_limits = ARRAY_SIZE(wlan_hdd_ap_iface_limit),
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0)) || \
 	defined(CFG80211_BEACON_INTERVAL_BACKPORT)
@@ -732,7 +755,7 @@ static struct ieee80211_iface_combination
 	{
 		.limits = wlan_hdd_sta_ap_iface_limit,
 		.num_different_channels = 2,
-		.max_interfaces = (1 + SAP_MAX_OBSS_STA_CNT + QDF_MAX_NO_OF_SAP_MODE),
+		.max_interfaces = (1 + QDF_MAX_NO_OF_SAP_MODE),
 		.n_limits = ARRAY_SIZE(wlan_hdd_sta_ap_iface_limit),
 		.beacon_int_infra_match = true,
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0)) || \
@@ -740,33 +763,31 @@ static struct ieee80211_iface_combination
 		.beacon_int_min_gcd = 1,
 #endif
 	},
-	/* STA + P2P */
+	/* STA + P2P + P2P */
 	{
 		.limits = wlan_hdd_sta_p2p_iface_limit,
 		.num_different_channels = 2,
-		/* one interface reserved for P2PDEV dedicated usage */
-		.max_interfaces = 4,
+		.max_interfaces = 3,
 		.n_limits = ARRAY_SIZE(wlan_hdd_sta_p2p_iface_limit),
 		.beacon_int_infra_match = true,
 	},
-	/* STA + P2P GO + SAP */
+	/* STA + P2P + SAP */
 	{
-		.limits = wlan_hdd_sta_ap_p2pgo_iface_limit,
+		.limits = wlan_hdd_sta_ap_p2p_iface_limit,
 		/* we can allow 3 channels for three different persona
 		 * but due to firmware limitation, allow max 2 concrnt channels.
 		 */
 		.num_different_channels = 2,
-		/* one interface reserved for P2PDEV dedicated usage */
-		.max_interfaces = 4,
-		.n_limits = ARRAY_SIZE(wlan_hdd_sta_ap_p2pgo_iface_limit),
+		.max_interfaces = 3,
+		.n_limits = ARRAY_SIZE(wlan_hdd_sta_ap_p2p_iface_limit),
 		.beacon_int_infra_match = true,
 	},
 	/* SAP + P2P */
 	{
 		.limits = wlan_hdd_sap_p2p_iface_limit,
 		.num_different_channels = 2,
-		/* 1-p2p0 + 1-SAP + 1-P2P (on p2p0 or p2p-p2p0-x) */
-		.max_interfaces = 3,
+		/* 1-SAP + 1-P2P */
+		.max_interfaces = 2,
 		.n_limits = ARRAY_SIZE(wlan_hdd_sap_p2p_iface_limit),
 		.beacon_int_infra_match = true,
 	},
@@ -774,8 +795,8 @@ static struct ieee80211_iface_combination
 	{
 		.limits = wlan_hdd_p2p_p2p_iface_limit,
 		.num_different_channels = 2,
-		/* 1-p2p0 + 2-P2P (on p2p-p2p0-x) */
-		.max_interfaces = 3,
+		/* 2-P2P */
+		.max_interfaces = 2,
 		.n_limits = ARRAY_SIZE(wlan_hdd_p2p_p2p_iface_limit),
 		.beacon_int_infra_match = true,
 	},
@@ -785,6 +806,21 @@ static struct ieee80211_iface_combination
 		.max_interfaces = 3,
 		.num_different_channels = 2,
 		.n_limits = ARRAY_SIZE(wlan_hdd_mon_iface_limit),
+	},
+	/* NAN + STA */
+	{
+		.limits = wlan_hdd_sta_nan_iface_limit,
+		.max_interfaces = 2,
+		.num_different_channels = 2,
+		.n_limits = ARRAY_SIZE(wlan_hdd_sta_nan_iface_limit),
+	},
+	/* NAN + SAP */
+	{
+		.limits = wlan_hdd_sap_nan_iface_limit,
+		.num_different_channels = 2,
+		.max_interfaces = 2,
+		.n_limits = ARRAY_SIZE(wlan_hdd_sap_nan_iface_limit),
+		.beacon_int_infra_match = true,
 	},
 };
 
@@ -18302,6 +18338,7 @@ static bool hdd_is_client_mode(enum QDF_OPMODE mode)
 	case QDF_STA_MODE:
 	case QDF_P2P_CLIENT_MODE:
 	case QDF_P2P_DEVICE_MODE:
+	case QDF_MONITOR_MODE:
 		return true;
 	default:
 		return false;
@@ -18313,10 +18350,49 @@ static bool hdd_is_ap_mode(enum QDF_OPMODE mode)
 	switch (mode) {
 	case QDF_SAP_MODE:
 	case QDF_P2P_GO_MODE:
+	case QDF_MONITOR_MODE:
 		return true;
 	default:
 		return false;
 	}
+}
+
+/* Deferred con_mode switch with HW sync */
+static atomic_t hw_sync_scheduled = ATOMIC_INIT(0);
+static void do_hw_sync_work(struct work_struct *work);
+static DECLARE_WORK(monitor_work, do_hw_sync_work);
+static inline void request_hw_sync(enum QDF_OPMODE new_mode)
+{
+	int new_val = (new_mode == QDF_MONITOR_MODE) ?
+			CON_MODE_MONITOR : CON_MODE_STA;
+
+	WRITE_ONCE(con_mode, new_val);
+
+	if (atomic_xchg(&hw_sync_scheduled, 1) == 0)
+		queue_work(system_unbound_wq, &monitor_work);
+}
+
+static void do_hw_sync_work(struct work_struct *work)
+{
+	struct kernel_param kp = {
+		.name = "con_mode",
+		.ops  = &con_mode_ops,
+		.arg  = &con_mode,
+	};
+	char mode_str[16];
+	int val;
+
+	val = READ_ONCE(con_mode);
+	snprintf(mode_str, sizeof(mode_str), "%d", val);
+	pr_info("WLAN: Syncing HW to con_mode '%s'\n", mode_str);
+
+	if (con_mode_ops.set)
+		con_mode_ops.set(mode_str, &kp);
+	else
+		pr_warn("WLAN: con_mode_ops.set is NULL\n");
+
+	if (atomic_xchg(&hw_sync_scheduled, 0) == 1)
+		queue_work(system_unbound_wq, &monitor_work);
 }
 
 /**
@@ -18378,6 +18454,15 @@ static int __wlan_hdd_cfg80211_change_iface(struct wiphy *wiphy,
 	if (strnstr(ndev->name, "p2p", 3) && new_mode == QDF_STA_MODE)
 		new_mode = QDF_P2P_DEVICE_MODE;
 
+	/* Monitor transitions require a stopped interface before vdev teardown. */
+	if (new_mode != adapter->device_mode &&
+	    (new_mode == QDF_MONITOR_MODE ||
+	     adapter->device_mode == QDF_MONITOR_MODE) &&
+	    netif_running(ndev)) {
+		hdd_warn_rl("bring %s down before changing monitor mode", ndev->name);
+		return -EBUSY;
+	}
+
 	hdd_debug("Changing mode for '%s' from %s to %s",
 		  ndev->name,
 		  qdf_opmode_str(adapter->device_mode),
@@ -18388,6 +18473,24 @@ static int __wlan_hdd_cfg80211_change_iface(struct wiphy *wiphy,
 	    adapter->device_mode != QDF_P2P_CLIENT_MODE)) {
 		if (hdd_max_sta_vdev_count_reached(adapter->hdd_ctx))
 			return -EINVAL;
+	}
+
+	if (adapter->device_mode == QDF_MONITOR_MODE &&
+	    new_mode == QDF_MONITOR_MODE) {
+		ndev->ieee80211_ptr->iftype = type;
+		hdd_exit();
+		return 0;
+	}
+
+	/* Restrict monitor mode exit to root; restart psoc on change */
+	if ((adapter->device_mode == QDF_MONITOR_MODE ||
+	     hdd_get_conparam() == QDF_GLOBAL_MONITOR_MODE) &&
+	    new_mode != QDF_MONITOR_MODE &&
+	    !uid_eq(current_euid(), GLOBAL_ROOT_UID)) {
+		hdd_warn_rl("rejecting monitor->%s iface change from %s",
+			    qdf_opmode_str(new_mode), current->comm);
+		hdd_exit();
+		return -EOPNOTSUPP;
 	}
 
 	errno = hdd_trigger_psoc_idle_restart(hdd_ctx);
@@ -18487,6 +18590,7 @@ static int __wlan_hdd_cfg80211_change_iface(struct wiphy *wiphy,
 
 	ndev->ieee80211_ptr->iftype = type;
 	hdd_lpass_notify_mode_change(adapter);
+	request_hw_sync(new_mode);
 err:
 	/* Set bitmask based on updated value */
 	policy_mgr_set_concurrency_mode(hdd_ctx->psoc, adapter->device_mode);
@@ -24848,9 +24952,23 @@ static int __wlan_hdd_cfg80211_set_mon_ch(struct wiphy *wiphy,
 	/* Verify the BW before accepting this request */
 	ch_width = hdd_map_nl_chan_width(chandef->width);
 
-	if (ch_width > CH_WIDTH_10MHZ ||
-	   (!cds_is_sub_20_mhz_enabled() && ch_width > CH_WIDTH_160MHZ)) {
-		hdd_err("invalid BW received %d", ch_width);
+	switch (ch_width) {
+	case CH_WIDTH_5MHZ:
+	case CH_WIDTH_10MHZ:
+		if (!cds_is_sub_20_mhz_enabled()) {
+			hdd_err("Sub-20MHz not supported, but got BW %d", ch_width);
+			return -EINVAL;
+		}
+		break;
+
+	case CH_WIDTH_20MHZ:
+	case CH_WIDTH_40MHZ:
+	case CH_WIDTH_80MHZ:
+	case CH_WIDTH_160MHZ:
+		break;
+
+	default:
+		hdd_err("Unsupported channel width received: %d", ch_width);
 		return -EINVAL;
 	}
 
@@ -24889,11 +25007,23 @@ static int __wlan_hdd_cfg80211_set_mon_ch(struct wiphy *wiphy,
 	wlan_reg_set_channel_params_for_freq(hdd_ctx->pdev,
 					     chandef->chan->center_freq,
 					     sec_ch_2g_freq, &ch_params);
-	if (wlan_hdd_change_hw_mode_for_given_chnl(adapter,
+
+	/*
+	 * Skip HW mode change if not required, to avoid unnecessary
+	 * MCC/SCC/DBS transitions. This helps in cases where monitor
+	 * mode is started on a channel that is already active on
+	 * another interface.
+	 */
+	if (policy_mgr_is_hw_mode_change_required_for_channel_switch(
+		hdd_ctx->psoc, adapter->vdev_id,
+		chandef->chan->center_freq,
+		POLICY_MGR_UPDATE_REASON_SET_OPER_CHAN)) {
+		if (wlan_hdd_change_hw_mode_for_given_chnl(adapter,
 						   chandef->chan->center_freq,
 						   POLICY_MGR_UPDATE_REASON_SET_OPER_CHAN)) {
-		hdd_err("Failed to change hw mode");
-		return -EINVAL;
+			hdd_err("Failed to change hw mode");
+			return -EINVAL;
+		}
 	}
 
 	if (adapter->monitor_mode_vdev_up_in_progress) {
@@ -24908,10 +25038,25 @@ static int __wlan_hdd_cfg80211_set_mon_ch(struct wiphy *wiphy,
 	}
 	adapter->monitor_mode_vdev_up_in_progress = true;
 
+	/* Keep queued injection frames out of the old channel transition. */
+	status = wma_injection_channel_change_begin(
+			adapter->vdev_id,
+			chandef->chan->center_freq);
+	if (status == QDF_STATUS_E_ALREADY) {
+		adapter->monitor_mode_vdev_up_in_progress = false;
+		return 0;
+	}
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_warn("failed to quiesce monitor injection: %d", status);
+		adapter->monitor_mode_vdev_up_in_progress = false;
+		return qdf_status_to_os_return(status);
+	}
+
 	status = sme_roam_channel_change_req(mac_handle, bssid,
 					     &roam_profile.ch_params,
 					     &roam_profile);
 	if (status) {
+		wma_injection_channel_change_end(false);
 		hdd_err_rl("Failed to set sme_RoamChannel for monitor mode status: %d",
 			   status);
 		adapter->monitor_mode_vdev_up_in_progress = false;
@@ -24924,6 +25069,7 @@ static int __wlan_hdd_cfg80211_set_mon_ch(struct wiphy *wiphy,
 				       &adapter->qdf_monitor_mode_vdev_up_event,
 					WLAN_MONITOR_MODE_VDEV_UP_EVT);
 	if (QDF_IS_STATUS_ERROR(status)) {
+		wma_injection_channel_change_end(false);
 		hdd_err_rl("monitor vdev up event time out vdev id: %d",
 			  adapter->vdev_id);
 		if (adapter->qdf_monitor_mode_vdev_up_event.force_set)
@@ -24941,6 +25087,16 @@ static int __wlan_hdd_cfg80211_set_mon_ch(struct wiphy *wiphy,
 		adapter->monitor_mode_vdev_up_in_progress = false;
 		return qdf_status_to_os_return(status);
 	}
+
+	/* Helper vdev setup rewrites the shared RXDMA ring selection. */
+	status = cdp_refresh_monitor_mode(
+		 cds_get_context(QDF_MODULE_ID_SOC), OL_TXRX_PDEV_ID,
+		 adapter->vdev_id);
+	if (QDF_IS_STATUS_ERROR(status))
+		hdd_warn("failed to restore monitor RX filters: %d", status);
+	else
+		msleep(20);
+	wma_injection_channel_change_end(true);
 
 	hdd_exit();
 
@@ -25779,6 +25935,49 @@ bool hdd_is_legacy_connection(struct hdd_adapter *adapter)
 		return false;
 }
 
+#ifdef FEATURE_MONITOR_MODE_SUPPORT
+static int
+wlan_hdd_cfg80211_get_channel_mon(struct wiphy *wiphy,
+				  struct cfg80211_chan_def *chandef,
+				  struct hdd_adapter *adapter)
+{
+	struct wlan_objmgr_vdev *vdev;
+	struct wlan_channel chan_info = {0};
+	struct wlan_channel *des_chan;
+
+	vdev = hdd_objmgr_get_vdev(adapter);
+	if (vdev) {
+		des_chan = wlan_vdev_mlme_get_des_chan(vdev);
+		if (des_chan && des_chan->ch_freq)
+			qdf_mem_copy(&chan_info, des_chan, sizeof(chan_info));
+		hdd_objmgr_put_vdev(vdev);
+	}
+
+	if (!chan_info.ch_freq && adapter->mon_chan_freq) {
+		chan_info.ch_freq = adapter->mon_chan_freq;
+		chan_info.ch_cfreq1 = adapter->mon_chan_freq;
+		chan_info.ch_width = adapter->mon_bandwidth;
+	}
+
+	if (!chan_info.ch_freq)
+		return -ENODATA;
+
+	chandef->chan = ieee80211_get_channel(wiphy, chan_info.ch_freq);
+	if (!chandef->chan)
+		return -EINVAL;
+
+	chandef->center_freq1 = chan_info.ch_cfreq1 ?: chan_info.ch_freq;
+	chandef->center_freq2 = chan_info.ch_cfreq2;
+	chandef->width = chan_info.ch_width;
+
+	hdd_debug("monitor freq:%d, ch_width:%d, c_freq1:%d, c_freq2:%d",
+		  chan_info.ch_freq, chandef->width, chandef->center_freq1,
+		  chandef->center_freq2);
+
+	return 0;
+}
+#endif
+
 static int __wlan_hdd_cfg80211_get_channel(struct wiphy *wiphy,
 					   struct wireless_dev *wdev,
 					   struct cfg80211_chan_def *chandef)
@@ -25898,11 +26097,20 @@ static int wlan_hdd_cfg80211_get_channel(struct wiphy *wiphy,
 					 struct cfg80211_chan_def *chandef)
 {
 	int errno;
+	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(wdev->netdev);
 	struct osif_vdev_sync *vdev_sync;
 
 	errno = osif_vdev_sync_op_start(wdev->netdev, &vdev_sync);
 	if (errno)
 		return errno;
+
+#ifdef FEATURE_MONITOR_MODE_SUPPORT
+	if (adapter && adapter->device_mode == QDF_MONITOR_MODE) {
+		errno = wlan_hdd_cfg80211_get_channel_mon(wiphy, chandef, adapter);
+		osif_vdev_sync_op_stop(vdev_sync);
+		return errno;
+	}
+#endif
 
 	errno = __wlan_hdd_cfg80211_get_channel(wiphy, wdev, chandef);
 

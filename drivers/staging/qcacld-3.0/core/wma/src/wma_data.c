@@ -62,11 +62,13 @@
 #include "wma_internal.h"
 #include "cdp_txrx_flow_ctrl_legacy.h"
 #include "cdp_txrx_cmn.h"
+#include "cdp_txrx_ctrl.h"
 #include "cdp_txrx_misc.h"
 #include <cdp_txrx_peer_ops.h>
 #include <cdp_txrx_cfg.h>
 #include "cdp_txrx_stats.h"
 #include <cdp_txrx_misc.h>
+#include <cdp_txrx_mon.h>
 #include "wlan_mgmt_txrx_utils_api.h"
 #include "wlan_objmgr_psoc_obj.h"
 #include "wlan_objmgr_pdev_obj.h"
@@ -82,8 +84,11 @@
 #include <wlan_mlme_main.h>
 #include "wlan_pkt_capture_ucfg_api.h"
 
+<<<<<<< HEAD
 <<<<<<< Updated upstream
 =======
+=======
+>>>>>>> wifi-monitor-inject
 #ifdef FEATURE_FRAME_INJECTION_SUPPORT
 #include <linux/atomic.h>
 #include <linux/bits.h>
@@ -732,6 +737,10 @@ __wma_injection_ensure_helper(tp_wma_handle wma, u8 monitor_vdev_id,
 {
 	struct vdev_create_params create = {0};
 	struct vdev_start_params start = {0};
+<<<<<<< HEAD
+=======
+	struct vdev_set_params encap = {0};
+>>>>>>> wifi-monitor-inject
 	struct peer_create_params peer = {0};
 	struct wma_injection_helper *helper = &wma_injection_ctx.helper;
 	struct wlan_objmgr_vdev *monitor_vdev;
@@ -740,6 +749,12 @@ __wma_injection_ensure_helper(tp_wma_handle wma, u8 monitor_vdev_id,
 	const char *stage = "validate";
 	int i, max_id;
 	QDF_STATUS status;
+<<<<<<< HEAD
+=======
+	QDF_STATUS peer_state_status;
+	QDF_STATUS peer_authorize_status;
+	QDF_STATUS fw_authorize_status;
+>>>>>>> wifi-monitor-inject
 
 	wma_injection_arm_reaper();
 	if (wma_injection_helper_is_ready(helper, monitor_vdev_id, chanfreq)) {
@@ -802,16 +817,23 @@ __wma_injection_ensure_helper(tp_wma_handle wma, u8 monitor_vdev_id,
 
 	stage = "vdev_create";
 	create.vdev_id = helper->vdev_id;
+<<<<<<< HEAD
 	create.type = WMI_VDEV_TYPE_STA;
 	create.subtype = 0;
 	create.nss_2g = 1;
 	create.nss_5g = 1;
 	create.pdev_id = 0;
+=======
+	create.type = WMI_VDEV_TYPE_AP;
+	create.nss_2g = 1;
+	create.nss_5g = 1;
+>>>>>>> wifi-monitor-inject
 	status = wmi_unified_vdev_create_send(wma->wmi_handle,
 					      helper->mac_addr, &create);
 	if (QDF_IS_STATUS_ERROR(status))
 		goto fail;
 	helper->wmi_created = true;
+<<<<<<< HEAD
 	msleep(150);
 
 	stage = "vdev_start";
@@ -830,14 +852,88 @@ __wma_injection_ensure_helper(tp_wma_handle wma, u8 monitor_vdev_id,
 	msleep(150);
 
 	stage = "fw_peer_create";
+=======
+
+	stage = "dp_attach";
+	status = wma_injection_attach_dp(wma, helper);
+	if (QDF_IS_STATUS_ERROR(status))
+		goto fail;
+
+	stage = "raw_encap";
+	encap.vdev_id = helper->vdev_id;
+	encap.param_id = wmi_vdev_param_tx_encap_type;
+	encap.param_value = htt_cmn_pkt_type_raw;
+	status = wmi_unified_vdev_set_param_send(wma->wmi_handle, &encap);
+	if (QDF_IS_STATUS_ERROR(status))
+		goto fail;
+
+	stage = "dp_peer_create";
+	status = cdp_peer_create(soc, helper->vdev_id, helper->peer_addr);
+	if (QDF_IS_STATUS_ERROR(status))
+		goto fail;
+	helper->dp_peer_attached = true;
+
+	stage = "fw_peer_create";
+	wma_injection_begin_operation(WMA_INJECTION_HELPER_OP_PEER_MAP,
+				      helper);
+>>>>>>> wifi-monitor-inject
 	peer.peer_addr = helper->peer_addr;
 	peer.peer_type = WMI_PEER_TYPE_DEFAULT;
 	peer.vdev_id = helper->vdev_id;
 	status = wmi_unified_peer_create_send(wma->wmi_handle, &peer);
+<<<<<<< HEAD
 	if (QDF_IS_STATUS_ERROR(status))
 		goto fail;
 	helper->fw_peer_created = true;
 	msleep(100);
+=======
+	if (QDF_IS_STATUS_ERROR(status)) {
+		wma_injection_cancel_operation(WMA_INJECTION_HELPER_OP_PEER_MAP,
+					       helper);
+		goto fail;
+	}
+	helper->fw_peer_created = true;
+
+	stage = "peer_map";
+	if (!wma_injection_wait_for_operation()) {
+		wma_injection_cancel_operation(WMA_INJECTION_HELPER_OP_PEER_MAP,
+					       helper);
+		status = QDF_STATUS_E_TIMEOUT;
+		goto fail;
+	}
+
+	stage = "peer_setup";
+	cdp_peer_setup(soc, helper->vdev_id, helper->peer_addr);
+
+	stage = "vdev_start";
+	status = wma_injection_start_helper(wma, helper, &start, false);
+	if (QDF_IS_STATUS_ERROR(status))
+		goto fail;
+
+	peer_state_status = cdp_peer_state_update(
+			soc, helper->peer_addr, OL_TXRX_PEER_STATE_AUTH);
+	peer_authorize_status = cdp_peer_authorize(
+			soc, helper->vdev_id, helper->peer_addr, 1);
+	fw_authorize_status = wma_set_peer_param(
+			wma, helper->peer_addr, WMI_HOST_PEER_AUTHORIZE, 1,
+			helper->vdev_id);
+	if (QDF_IS_STATUS_ERROR(peer_state_status) ||
+	    QDF_IS_STATUS_ERROR(peer_authorize_status) ||
+	    QDF_IS_STATUS_ERROR(fw_authorize_status))
+		wma_warn("Injection helper authorization incomplete: state=%d host=%d fw=%d",
+			 peer_state_status, peer_authorize_status,
+			 fw_authorize_status);
+
+	stage = "vdev_up";
+	status = wma_injection_up_helper(wma, helper);
+	if (QDF_IS_STATUS_ERROR(status))
+		goto fail;
+
+	stage = "monitor_filters";
+	status = wma_injection_refresh_monitor(soc, monitor_vdev_id);
+	if (QDF_IS_STATUS_ERROR(status))
+		goto fail;
+>>>>>>> wifi-monitor-inject
 
 	wma_injection_publish_helper(helper);
 	wma_info("Injection TX helper ready: monitor=%u helper=%u peer=%u freq=%u mac=%pM bssid=%pM",
@@ -1260,7 +1356,10 @@ wma_injection_send(tp_wma_handle wma, qdf_nbuf_t nbuf,
 	    !wma->interfaces[monitor_vdev_id].vdev)
 		return QDF_STATUS_E_INVAL;
 	chanfreq = wma->interfaces[monitor_vdev_id].ch_freq;
+<<<<<<< HEAD
 	pr_err_ratelimited("INJ_DBG: vdev=%u chanfreq=%u state=%d init=%d\n", monitor_vdev_id, chanfreq, wma_injection_ctx.state, READ_ONCE(wma_injection_ctx.initialized));
+=======
+>>>>>>> wifi-monitor-inject
 	if (!chanfreq)
 		return QDF_STATUS_E_AGAIN;
 
@@ -1345,7 +1444,10 @@ wma_injection_send(tp_wma_handle wma, qdf_nbuf_t nbuf,
 		} else {
 		status = wmi_mgmt_unified_cmd_send(wma->wmi_handle, &params);
 	}
+<<<<<<< HEAD
 	pr_err_ratelimited("INJ_DBG: sent direct_dp=%d helper_vdev=%u status=%d\n", direct_dp, params.vdev_id, status);
+=======
+>>>>>>> wifi-monitor-inject
 	if (QDF_IS_STATUS_ERROR(status)) {
 		spin_lock_bh(&wma_injection_ctx.lock);
 		if (slot->nbuf && slot->desc_id == desc_id)
@@ -2017,7 +2119,10 @@ static void wma_injection_deinit(tp_wma_handle wma)
 }
 #endif /* FEATURE_FRAME_INJECTION_SUPPORT */
 
+<<<<<<< HEAD
 >>>>>>> Stashed changes
+=======
+>>>>>>> wifi-monitor-inject
 struct wma_search_rate {
 	int32_t rate;
 	uint8_t flag;
@@ -3301,6 +3406,12 @@ wma_mgmt_tx_ack_comp_hdlr(void *wma_context, qdf_nbuf_t netbuf, int32_t status)
 	uint8_t vdev_id;
 
 	desc_id = QDF_NBUF_CB_MGMT_TXRX_DESC_ID(netbuf);
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	if (desc_id == WMA_MGMT_TX_INJECTION_DESC_ID) {
+		qdf_nbuf_free(netbuf);
+		return;
+	}
+#endif
 	vdev_id = mgmt_txrx_get_vdev_id(pdev, desc_id);
 
 	mgmt_params.vdev_id = vdev_id;
@@ -3325,6 +3436,12 @@ wma_mgmt_tx_dload_comp_hldr(void *wma_context, qdf_nbuf_t netbuf,
 
 	tp_wma_handle wma_handle = (tp_wma_handle) wma_context;
 	void *mac_context = wma_handle->mac_context;
+
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	if (QDF_NBUF_CB_MGMT_TXRX_DESC_ID(netbuf) ==
+	    WMA_MGMT_TX_INJECTION_DESC_ID)
+		return;
+#endif
 
 	wma_debug("Tx Complete Status %d", status);
 
@@ -3376,6 +3493,10 @@ QDF_STATUS wma_tx_attach(tp_wma_handle wma_handle)
 	/* Store the Mac Context */
 	wma_handle->mac_context = cds_handle->mac_context;
 
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	wma_injection_init(wma_handle);
+#endif
+
 	return QDF_STATUS_SUCCESS;
 }
 
@@ -3393,6 +3514,10 @@ QDF_STATUS wma_tx_detach(tp_wma_handle wma_handle)
 
 	/* Get the txRx Pdev ID */
 	uint8_t pdev_id = WMI_PDEV_ID_SOC;
+
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	wma_injection_deinit(wma_handle);
+#endif
 
 	if (!soc) {
 		wma_err("SOC context is NULL");
