@@ -1,18 +1,42 @@
-Linux kernel
-============
 
-There are several guides for kernel developers and users. These guides can
-be rendered in a number of formats, like HTML and PDF. Please read
-Documentation/admin-guide/README.rst first.
+Nethunter Kernel For POCO X5 5G / Redmi Note 12 5G 
 
-In order to build the documentation, use ``make htmldocs`` or
-``make pdfdocs``.  The formatted documentation can also be read online at:
+> **Devices:** stone · moonstone · sunstone
+> **SoC:** Snapdragon 695 5G (SM6375)
+> **Kernel:** 5.4.305 (Nethunter kernel)
 
-    https://www.kernel.org/doc/html/latest/
+Android 17 support / ( 15 - 17 )
 
-There are various text files in the Documentation/ subdirectory,
-several of them using the Restructured Text markup notation.
 
-Please read the Documentation/process/changes.rst file, as it contains the
-requirements for building and running the kernel, and information about
-the problems which may result by upgrading your kernel.
+• Official KSU (kernel su)/ ReSukiSU and Non Ksu
+(Magisk recommended)(( Any
+
+• QCACLD-3.0 injection Support ) fixed some issues
+• wlan0 monitor mode support
+• Wireless extensions (CFG80211_WEXT, WEXT_PRIV/SPY) for legacy iwconfig/aireplay tooling
+• mac80211 packet injection patch
+• enable ) iw wlan0 set type monitor / iw dev wlan0 set type monitor
+• wlan0 packet injection support
+• Added Support for HID attacks
+• Supports HackRF, AirSpy
+• Rtl8188EU/Rtl88XXAU/
+• Rtl88x2BU/RTL8188FU Added
+• And rtw driver/ mtk driver added
+• External Wifi adaptor support
+• Mtk wlan Driver Added
+• Module Load Support
+• Packet injection Support
+• TP-Link TL-WN822N v1 - v4 / recommended v1
+• Bluetooth Adapter Support
+• optimised for daily use (( stable release
+• All other features outlined in official NH
+
+Log
+
+Added new bugs
+Channel hoping issue fixed
+Kernel su hook changed to manual
+Source. eclipse Kernel
+Don't forget to flash the wireless firmware.
+
+KernelSU / APatch users must use a MetaMount module; otherwise, the driver will not load. (Wireless Fw)
