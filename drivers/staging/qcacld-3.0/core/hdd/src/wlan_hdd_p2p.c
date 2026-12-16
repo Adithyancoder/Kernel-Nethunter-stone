@@ -37,6 +37,7 @@
 #include "qdf_trace.h"
 #include <linux/netdevice.h>
 #include <linux/skbuff.h>
+#include <linux/rtnetlink.h>
 #include <linux/etherdevice.h>
 #include <net/ieee80211_radiotap.h>
 #include "wlan_hdd_tdls.h"
@@ -725,9 +726,17 @@ struct wireless_dev *__wlan_hdd_add_virtual_intf(struct wiphy *wiphy,
 	if (ret)
 		return ERR_PTR(ret);
 
-	if (policy_mgr_is_sta_mon_concurrency(hdd_ctx->psoc))
-		return ERR_PTR(-EINVAL);
-
+	/*
+	 * Do not reject VIF creation just because a STA + monitor pair is
+	 * already up. Creating a VIF only allocates a netdev/adapter; the
+	 * per-type limits are still enforced where the resource is really
+	 * consumed: policy_mgr_check_mon_concurrency() for monitor VIFs,
+	 * hdd_open_adapter() (WLAN_MAX_VDEVS, STA vdev count), the vdev
+	 * sync pool, and the vdev create/start path (firmware).
+	 *
+	 * Packet-capture monitor is a different feature that owns the
+	 * STA + monitor pair, so keep rejecting while it is active.
+	 */
 	if (wlan_hdd_is_mon_concurrency())
 		return ERR_PTR(-EINVAL);
 
@@ -738,6 +747,13 @@ struct wireless_dev *__wlan_hdd_add_virtual_intf(struct wiphy *wiphy,
 	status = hdd_nl_to_qdf_iface_type(type, &mode);
 	if (QDF_IS_STATUS_ERROR(status))
 		return ERR_PTR(qdf_status_to_os_return(status));
+
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	/* Treat an unflagged iw/airmon-ng monitor VIF as full RX capture. */
+	if (mode == QDF_MONITOR_MODE &&
+	    !(*flags & MONITOR_FLAG_OTHER_BSS))
+		*flags |= MONITOR_FLAG_OTHER_BSS;
+#endif
 
 	switch (mode) {
 	case QDF_SAP_MODE:
@@ -923,6 +939,114 @@ void hdd_clean_up_interface(struct hdd_context *hdd_ctx,
 	hdd_close_adapter(hdd_ctx, adapter, true);
 }
 
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+static void hdd_monitor_restore_work_handler(void *arg)
+{
+	struct hdd_context *hdd_ctx = arg;
+	struct hdd_adapter *adapter;
+	int ret = 0;
+
+	rtnl_lock();
+	if (!hdd_ctx->monitor_restore_pending)
+		goto unlock;
+
+	adapter = hdd_get_adapter_by_iface_name(
+					hdd_ctx, hdd_ctx->monitor_restore_iface);
+	if (!adapter || adapter->delete_in_progress) {
+		hdd_err("Unable to restore preserved station %s",
+			hdd_ctx->monitor_restore_iface);
+		goto clear;
+	}
+
+	if (!(adapter->dev->flags & IFF_UP))
+		ret = dev_open(adapter->dev, NULL);
+
+	if (ret)
+		hdd_err("Failed to reopen preserved station %s: %d",
+			adapter->dev->name, ret);
+	else
+		hdd_info("Restored station interface %s after monitor teardown",
+			 adapter->dev->name);
+
+clear:
+	hdd_ctx->monitor_restore_pending = false;
+	hdd_ctx->monitor_restore_iface[0] = '\0';
+unlock:
+	rtnl_unlock();
+}
+
+QDF_STATUS hdd_monitor_restore_work_init(struct hdd_context *hdd_ctx)
+{
+	QDF_STATUS status;
+
+	status = qdf_create_work(0, &hdd_ctx->monitor_restore_work,
+				 hdd_monitor_restore_work_handler, hdd_ctx);
+	if (QDF_IS_STATUS_SUCCESS(status))
+		hdd_ctx->monitor_restore_work_status = HDD_WORK_INITIALIZED;
+
+	return status;
+}
+
+void hdd_monitor_restore_work_deinit(struct hdd_context *hdd_ctx)
+{
+	if (hdd_ctx->monitor_restore_work_status != HDD_WORK_INITIALIZED)
+		return;
+
+	qdf_cancel_work(&hdd_ctx->monitor_restore_work);
+	qdf_flush_work(&hdd_ctx->monitor_restore_work);
+	hdd_ctx->monitor_restore_work_status = HDD_WORK_UNINITIALIZED;
+	hdd_ctx->monitor_restore_pending = false;
+	hdd_ctx->monitor_restore_iface[0] = '\0';
+}
+
+static bool hdd_preserve_station_for_monitor(struct hdd_context *hdd_ctx,
+					     struct hdd_adapter *adapter)
+{
+	struct hdd_adapter *monitor;
+
+	if (adapter->device_mode != QDF_STA_MODE)
+		return false;
+
+	monitor = hdd_get_adapter(hdd_ctx, QDF_MONITOR_MODE);
+	if (!monitor || monitor->delete_in_progress)
+		return false;
+
+	if (hdd_ctx->monitor_restore_pending &&
+	    qdf_str_cmp(hdd_ctx->monitor_restore_iface, adapter->dev->name))
+		return false;
+
+	strscpy(hdd_ctx->monitor_restore_iface, adapter->dev->name,
+		IFNAMSIZ);
+	hdd_ctx->monitor_restore_pending = true;
+	hdd_info("Preserving station interface %s during monitor session",
+		 adapter->dev->name);
+
+	return true;
+}
+
+static void hdd_queue_monitor_station_restore(struct hdd_context *hdd_ctx)
+{
+	if (!hdd_ctx->monitor_restore_pending || !hdd_ctx->adapter_ops_wq ||
+	    hdd_ctx->monitor_restore_work_status != HDD_WORK_INITIALIZED)
+		return;
+
+	qdf_queue_work(0, hdd_ctx->adapter_ops_wq,
+		       &hdd_ctx->monitor_restore_work);
+}
+#else
+static inline bool
+hdd_preserve_station_for_monitor(struct hdd_context *hdd_ctx,
+				 struct hdd_adapter *adapter)
+{
+	return false;
+}
+
+static inline void
+hdd_queue_monitor_station_restore(struct hdd_context *hdd_ctx)
+{
+}
+#endif
+
 int __wlan_hdd_del_virtual_intf(struct wiphy *wiphy, struct wireless_dev *wdev)
 {
 	struct net_device *dev = wdev->netdev;
@@ -984,6 +1108,14 @@ int wlan_hdd_del_virtual_intf(struct wiphy *wiphy, struct wireless_dev *wdev)
 	int errno;
 	struct osif_vdev_sync *vdev_sync;
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(wdev->netdev);
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+	bool restore_station;
+
+	if (hdd_preserve_station_for_monitor(hdd_ctx, adapter))
+		return 0;
+
+	restore_station =
+		wlan_hdd_is_session_type_monitor(adapter->device_mode);
 
 	adapter->delete_in_progress = true;
 	errno = osif_vdev_sync_trans_start_wait(wdev->netdev, &vdev_sync);
@@ -998,6 +1130,30 @@ int wlan_hdd_del_virtual_intf(struct wiphy *wiphy, struct wireless_dev *wdev)
 	osif_vdev_sync_trans_stop(vdev_sync);
 	osif_vdev_sync_destroy(vdev_sync);
 
+	if (!errno && restore_station) {
+		struct hdd_adapter *sta_adapter =
+			hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
+
+		/*
+		 * hdd_queue_monitor_station_restore() only acts when
+		 * monitor_restore_pending/monitor_restore_iface are set.
+		 * hdd_preserve_station_for_monitor() sets them, but it is
+		 * only reached by trying to delete the STA adapter while a
+		 * monitor adapter is up -- never by the normal path of
+		 * deleting the monitor adapter itself (e.g. "iw wlan0mon
+		 * del"), so on that path the queued work used to find
+		 * nothing pending and do nothing, leaving the STA adapter
+		 * disconnected with no restore attempt. Set the same state
+		 * here so the existing (already RTNL-safe) restore work
+		 * actually runs for this path too.
+		 */
+		if (sta_adapter) {
+			strscpy(hdd_ctx->monitor_restore_iface,
+				sta_adapter->dev->name, IFNAMSIZ);
+			hdd_ctx->monitor_restore_pending = true;
+		}
+		hdd_queue_monitor_station_restore(hdd_ctx);
+	}
 	return errno;
 }
 
