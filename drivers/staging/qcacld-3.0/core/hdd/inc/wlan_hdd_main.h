@@ -1248,7 +1248,6 @@ enum qdisc_filter_status {
  * @mon_adapter: hdd_adapter of monitor mode.
  */
 struct hdd_adapter {
-	struct hdd_injection_ctx *injection_ctx;
 	/* Magic cookie for adapter sanity verification.  Note that this
 	 * needs to be at the beginning of the private data structure so
 	 * that it will exist at the beginning of dev->priv and hence
@@ -1573,11 +1572,13 @@ struct hdd_adapter {
 #endif
 	bool delete_in_progress;
 	qdf_atomic_t net_dev_hold_ref_count[NET_DEV_HOLD_ID_MAX];
+
 #ifdef WLAN_FEATURE_PKT_CAPTURE
 	struct hdd_adapter *mon_adapter;
 #endif
-#ifdef CFG_SUPPORT_SCAN_EXT_FLAG
-	uint8_t scan_ext_flag;
+
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	struct hdd_injection_ctx *injection_ctx;
 #endif
 };
 
