@@ -2971,7 +2971,7 @@ QDF_STATUS ol_txrx_peer_state_update(struct cdp_soc_t *soc_hdl,
 	struct ol_txrx_peer_t *peer;
 	int    peer_ref_cnt;
 
-	if (qdf_unlikely(!pdev || !pdev->monitor_vdev))
+	if (qdf_unlikely(!pdev || !pdev->monitor_vdev)) {
 		ol_txrx_err("Pdev is NULL");
 		qdf_assert(0);
 		return QDF_STATUS_E_INVAL;
