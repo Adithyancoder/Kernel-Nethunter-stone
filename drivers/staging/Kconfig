@@ -125,4 +125,11 @@ source "drivers/staging/qlge/Kconfig"
 
 source "drivers/staging/qcacld-3.0/Kconfig"
 
+source "drivers/staging/rtl8812au/Kconfig"
+
+source "drivers/staging/rtl88x2bu/Kconfig"
+
+source "drivers/staging/rtl8188eus/Kconfig"
+
+
 endif # STAGING
